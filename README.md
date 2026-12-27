@@ -102,11 +102,11 @@ All 12 fonts:
 
 ## Papers, fonts and inks
 
-| Option | Values |
-|--------|--------|
-| `Paper` | `a4`, `lined`, `rough`, `spiral`, `wrinkled`, `cream`, `cyan`, `lightblue`, `lightgreen`, `lime`, `orange`, `pink` |
-| `Font` | `adinekirnberg`, `alanishand`, `architex`, `caveat`, `greatvibesregular`, `hand_note`, `homemadeapple`, `honeyscript`, `jottflf`, `note_this`, `pleasewritemeasong`, `s_hand` |
-| `Ink` | `blue`, `black`, `red`, `green`, `pencil`, `brown`, `purple`, `orange`, `teal`, `magenta`, or any hex colour such as `"131394"` |
+| Option  | Values                                                                                                                                                                        |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Paper` | `a4`, `lined`, `rough`, `spiral`, `wrinkled`, `cream`, `cyan`, `lightblue`, `lightgreen`, `lime`, `orange`, `pink`                                                            |
+| `Font`  | `adinekirnberg`, `alanishand`, `architex`, `caveat`, `greatvibesregular`, `hand_note`, `homemadeapple`, `honeyscript`, `jottflf`, `note_this`, `pleasewritemeasong`, `s_hand` |
+| `Ink`   | `blue`, `black`, `red`, `green`, `pencil`, `brown`, `purple`, `orange`, `teal`, `magenta`, or any hex colour such as `"131394"`                                               |
 
 A font can also be chosen by its number, 1 to 12, in the order shown above (`Font=4` is `caveat`).
 Names are not case sensitive and spaces, dashes and underscores are ignored (`"Hand Note"` and `"Light Green"` work).
@@ -125,20 +125,20 @@ print(list(INKS))          # ['blue', 'black', 'red', 'green', 'pencil', 'brown'
 
 `AssignmentConfigOptions` accepts these fields:
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `Text` | `str` | `None` | Text to write (give `Text` or `File`, not both) |
-| `File` | `str` or `Path` | `None` | A UTF-8 text file to write instead of `Text` |
-| `Paper` | `str` | `"a4"` | Paper to write on |
-| `Font` | `str` | `"caveat"` | Handwriting font (name or number) |
-| `Ink` | `str` | `"blue"` | Ink colour (name or hex) |
-| `KeepLineBreaks` | `bool` | `False` | Start a new line wherever your text has one |
-| `FontSize` | `int` | `None` | Override the font size |
-| `MaxLineLength` | `int` | `None` | Override the number of characters per line |
-| `MarginLeft` | `int` | `None` | Override the left margin (pixels) |
-| `MarginTop` | `int` | `None` | Override the top margin (pixels) |
-| `MarginBottom` | `int` | `None` | Override the space kept free at the bottom of each page (pixels) |
-| `LineSpacing` | `float` | `None` | Override the space between lines (pixels) |
+| Field            | Type            | Default    | Description                                                      |
+| ---------------- | --------------- | ---------- | ---------------------------------------------------------------- |
+| `Text`           | `str`           | `None`     | Text to write (give `Text` or `File`, not both)                  |
+| `File`           | `str` or `Path` | `None`     | A UTF-8 text file to write instead of `Text`                     |
+| `Paper`          | `str`           | `"a4"`     | Paper to write on                                                |
+| `Font`           | `str`           | `"caveat"` | Handwriting font (name or number)                                |
+| `Ink`            | `str`           | `"blue"`   | Ink colour (name or hex)                                         |
+| `KeepLineBreaks` | `bool`          | `False`    | Start a new line wherever your text has one                      |
+| `FontSize`       | `int`           | `None`     | Override the font size                                           |
+| `MaxLineLength`  | `int`           | `None`     | Override the number of characters per line                       |
+| `MarginLeft`     | `int`           | `None`     | Override the left margin (pixels)                                |
+| `MarginTop`      | `int`           | `None`     | Override the top margin (pixels)                                 |
+| `MarginBottom`   | `int`           | `None`     | Override the space kept free at the bottom of each page (pixels) |
+| `LineSpacing`    | `float`         | `None`     | Override the space between lines (pixels)                        |
 
 The last six are `None` by default, which keeps the layout that is tuned for the chosen paper and font.
 An invalid value raises a `ValueError` as soon as the config is created.
