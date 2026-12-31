@@ -1,32 +1,54 @@
 [build-system]
-requires = ["setuptools>=77", "wheel"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
+
 [project]
 name = "assignmentwriter"
-version = "0.1.0"
-description = "A Python package and CLI that writes your text on paper in a handwriting font and ink of your choice"
+dynamic = ["version"]
+description = "Render handwritten notes, tables and diagrams on notebook photos, worksheets or generated paper"
 readme = "PYPI-README.md"
-requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
+requires-python = ">=3.9"
 authors = [{ name = "TheHritu" }]
-keywords = ["assignment", "handwriting", "handwritten", "text-to-handwriting", "image", "pillow"]
+keywords = ["assignment", "handwriting", "pdf", "pillow", "notebook", "cli"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Education",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Graphics",
 ]
 dependencies = [
-    "Pillow>=9.0",
+    "numpy>=1.24",
+    "Pillow>=10.1.0",
 ]
-[project.optional-dependencies]
-cli = ["rich"]
+
 [project.urls]
 Homepage = "https://github.com/TheHritu/AssignmentWriter"
+Repository = "https://github.com/TheHritu/AssignmentWriter"
+Documentation = "https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md"
+Issues = "https://github.com/TheHritu/AssignmentWriter/issues"
+
 [project.scripts]
-assignmentwriter = "assignmentwriter.__main__:main"
+assignmentwriter = "assignmentwriter.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "assignmentwriter._version.__version__"}
+
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["assignmentwriter*"]
-[tool.setuptools.package-data]
-assignmentwriter = ["res/papers/*", "res/fonts/*"]
+include = ["assignmentwriter", "assignmentwriter.*"]
+namespaces = false
+
+[tool.black]
+target-version = ["py39"]
+line-length = 100
