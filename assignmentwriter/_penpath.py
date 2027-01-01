@@ -317,7 +317,9 @@ class PenPathEngine(RuledEngine):
         slope = rng.normal(0, self.slope_jitter * drift)
         bounce = rng.normal(0, self.bounce * drift)
         height_factor = np.clip(rng.normal(1, self.height_jitter * variation), 0.84, 1.15)
-        tail_scale, top_scale = self._scales(opts.line_spacing / x_height)
+        # The planner has already reserved extra rows for enlarged text.
+        pitch = opts.line_spacing * max(1.0, style.size)
+        tail_scale, top_scale = self._scales(pitch / x_height)
         baseline = baseline_y
         baseline_y += line_arc_amp * math.sin(line_phase + start_x / (x_height * 16))
         baseline_y += bounce * x_height
@@ -370,7 +372,7 @@ class PenPathEngine(RuledEngine):
 
         paths = strokes + delayed_strokes
         if not precise and paths:
-            paths = _fit_between_lines(paths, baseline, x_height, opts.line_spacing)
+            paths = _fit_between_lines(paths, baseline, x_height, pitch)
         width = pressure * rng.uniform(*self.weight_range)
         for points in paths:
             _paint(

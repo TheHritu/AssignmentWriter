@@ -13,7 +13,7 @@ from ._academic import DISPLAY, Illustration, illustrations
 from ._figures import diagram, formula
 from ._flow import take_page
 from ._markup import Block, StyledSpan, TextStyle, _apply_auto_symbols, parse_input
-from ._motion import Movement, pen_line, texture
+from ._motion import Movement, fatigue_at, pen_line, texture
 from ._ruled import THEMES, Glyph, RuledEngine, generate_ruled_paper
 
 # Keep command text out of the Markdown parser. A currency amount alone is text.
@@ -64,6 +64,11 @@ class Line:
     indent: float = 0.0
 
     @property
+    def text_scale(self):
+        """Return the largest letter scale, including any heading multiplier."""
+        return self.size * max((style.size for _, style in self.tokens), default=1.0)
+
+    @property
     def count(self):
         """Return the rows occupied by this line, including space above and below."""
         return 1 + self.above + self.below
@@ -79,6 +84,7 @@ def _parse_blocks(engine, text, fmt, title):
     engine.figures = {}
     engine.source = {}
     engine.motion = Movement()
+    engine.spacing_rng = np.random.default_rng(engine.opts.seed)
 
     def register(raw, figure, is_display):
         """Store raw text and its figure. Return a marker flagged by is_display."""
@@ -121,15 +127,30 @@ def _parse_blocks(engine, text, fmt, title):
     return blocks, display
 
 
-def _reserve_figure_space(line, figures, spacing):
-    """Adjust line clearance for tall figures, counting rows at the given spacing."""
-    for word, _ in line.tokens:
+def _reserve_line_space(line, figures, spacing, following):
+    """Reserve rows for tall text and illustrations without counting a gap twice."""
+    scale = line.text_scale
+    if scale > line.size:
+        # Leave space above for the preceding line's tails, and below for
+        # the next line's stems. Two large lines can share the extra rule.
+        line.above = max(0, math.ceil((2.3 * scale + 0.9) / spacing) - 1)
+        tail = 0.9 * scale
+        line.below = max(0, math.ceil((tail + 2.3) / spacing) - 1)
+        if line.below and following and following.above:
+            top = 2.3 * following.text_scale
+            if (
+                following.text_scale > following.size
+                and tail + top <= (line.below + following.above) * spacing
+            ):
+                line.below -= 1
+    for word, style in line.tokens:
+        scale = line.size * style.size
         for symbol in word:
             if symbol not in figures:
                 continue
             figure = figures[symbol]
-            above = math.ceil((-figure.top * line.size - 2.30) / spacing)
-            below = math.ceil((figure.bottom * line.size - 0.90) / spacing)
+            above = math.ceil((-figure.top * scale - 2.30) / spacing)
+            below = math.ceil((figure.bottom * scale - 0.90) / spacing)
             line.above = max(line.above, above)
             line.below = max(line.below, below)
 
@@ -178,8 +199,11 @@ def plan(engine, text, fmt, title, width, spacing):
             )
             if index and kind in ("todo", "done"):
                 line.kind = "continued"
-            _reserve_figure_space(line, engine.figures, spacing)
             result.append(line)
+    following = None
+    for line in reversed(result):
+        _reserve_line_space(line, engine.figures, spacing, following)
+        following = line
     # A tall display already reserves rows above/below its baseline. Do not
     # count a Markdown separator on those same sides a second time.
     result = [
@@ -286,7 +310,11 @@ def draw_line(engine, row, ink, hl, x, end, y, colors, rng):
     x += row.indent * unit
     if kind == "h1":
         estimate = sum(
-            unit * opts.word_spacing * size if w == " " else engine._measure_word(w, size, s)
+            (
+                unit * (opts.word_spacing if s.word_gap is None else s.word_gap) * size * s.size
+                if w == " "
+                else engine._measure_word(w, size * s.size, s)
+            )
             for w, s in row.tokens
         )
         x += max(0, (end - x - estimate) * 0.5)
@@ -305,7 +333,8 @@ def draw_line(engine, row, ink, hl, x, end, y, colors, rng):
         force_underline=head and engine.underlined,
         max_width=(end - x) * 0.95,
     )
-    engine.text_lines.append((x, y, last - x, unit * size, line_text(engine, row)))
+    height = unit * row.text_scale
+    engine.text_lines.append((x, y, last - x, height, line_text(engine, row)))
 
 
 def paper_plan(engine, text, title, theme, fmt, *, essay=False, date=None):
@@ -384,7 +413,7 @@ def generated_pages(engine, text, title, theme, fmt, *, essay=False, date=None):
             )
         row_index = 0
         for row in chunk:
-            engine.fatigue = options.fatigue * row_index / capacity
+            engine.fatigue = fatigue_at(options, row_index, capacity)
             if row.kind != "blank":
                 draw_line(
                     engine,

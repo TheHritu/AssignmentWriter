@@ -190,6 +190,11 @@ class RenderOptions:
     enable_date_marks: bool = True
     enable_page_numbers: bool = False
     enable_auto_symbols: bool = False
+    min_spacing: Optional[float] = None
+    max_spacing: Optional[float] = None
+    randomize_space: bool = False
+    starting_fatigue: float = 0.0
+    fatigue_rate: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -598,13 +603,23 @@ class RuledEngine:
         else:
             self.opts = replace(options, **kwargs)
 
-        validate_hand(self.opts.pen, self.opts.speed, self.opts.fatigue)
+        validate_hand(
+            self.opts.pen,
+            self.opts.speed,
+            self.opts.fatigue,
+            min_spacing=self.opts.min_spacing,
+            max_spacing=self.opts.max_spacing,
+            randomize_space=self.opts.randomize_space,
+            starting_fatigue=self.opts.starting_fatigue,
+            fatigue_rate=self.opts.fatigue_rate,
+        )
         self.motion = Movement()
         self.show_through = 0.025
         self.underlined = False
         self.free_paper = False
         self.pace = SPEEDS[self.opts.speed]
-        self.fatigue = 0.0
+        self.fatigue = self.opts.starting_fatigue
+        self.spacing_rng = np.random.default_rng(self.opts.seed)
         self.figures = {}
 
     def _advance(self, ch):
@@ -668,11 +683,13 @@ class RuledEngine:
         slant_tan: float,
         dy_off: float,
         proportions=None,
+        size=1.0,
     ) -> List[Point]:
         """Return raw_pts in supersampled pixel coordinates.
 
         Place the glyph at (ox, oy) with scales sx and sy. Apply slant_tan, a
         vertical offset dy_off and optional proportions before rasterizing.
+        Enlarged words have extra space for the stems and loops at their size.
         """
         ss = self.opts.supersample
         if proportions:
@@ -687,7 +704,7 @@ class RuledEngine:
         if proportions and self.hand != "essay":
             # Keep neighbouring lines apart even on tightly ruled photos.
             # Shorten only the extensions, leaving the central letter intact.
-            pitch = self.opts.line_spacing / sy
+            pitch = self.opts.line_spacing * max(1.0, size) / sy
             upper = max(0.48, min(1.0, (0.61 * pitch - 1) / 1.14))
             lower = max(0.42, min(1.0, 0.265 * pitch / 1.12))
             if upper < 1 or lower < 1:
@@ -698,7 +715,7 @@ class RuledEngine:
         elif self.hand == "essay":
             # This alphabet has ascenders of 2.52 and loops down to -2.34.
             # Reserve space for the next line without shrinking the small letters.
-            pitch = self.opts.line_spacing / sy
+            pitch = self.opts.line_spacing * max(1.0, size) / sy
             upper = max(0.48, min(1.0, (0.58 * pitch - 1.12) / 1.52))
             lower = max(0.36, min(0.74, (0.29 * pitch - 0.12) / 2.34))
             raw_pts = [
@@ -1175,6 +1192,7 @@ class RuledEngine:
                     local_slant,
                     y_jitter,
                     proportions,
+                    style.size,
                 )
 
                 if (
@@ -1240,6 +1258,7 @@ class RuledEngine:
                     local_slant,
                     y_jitter,
                     proportions,
+                    style.size,
                 )
                 if ch == "t":
                     crossbars.append((index, mapped_mark))
@@ -1352,16 +1371,20 @@ class RuledEngine:
         target_layer = Image.new("RGBA", ink_layer.size, (0, 0, 0, 0)) if use_mask else ink_layer
         t_draw = ImageDraw.Draw(target_layer)
 
-        ul_segments: List[Tuple[float, float, RGB]] = []
+        ul_segments: List[Tuple[float, float, RGB, float]] = []
+        underline_size = 1.0
         active_ul_start: Optional[float] = None
         active_ul_color: RGB = underline_color or ink_rgb
 
-        widths = sum(self._measure_word(w, scale_mult, st) for w, st in tokens if w != " ")
+        widths = sum(
+            self._measure_word(w, scale_mult * st.size, st) for w, st in tokens if w != " "
+        )
         unit = opts.x_height * scale_mult
+        # Only natural spaces may be tightened to fit the last word.
         gaps = {
-            i: unit * self.gap(tokens[i - 1][0], tokens[i + 1][0])
-            for i, (word, _) in enumerate(tokens)
-            if word == " "
+            i: unit * style.size * self.gap(tokens[i - 1][0], tokens[i + 1][0])
+            for i, (word, style) in enumerate(tokens)
+            if word == " " and style.word_gap is None
         }
         shortage = max(0.0, widths + sum(gaps.values()) - max_width) if max_width else 0.0
         for i in reversed(list(gaps)[-4:]):
@@ -1369,11 +1392,16 @@ class RuledEngine:
             gaps[i] -= reduction
             shortage -= reduction
         active_marker = None
-        marker_end = x_start
+        last_word_end = x_start
+        marker_size = 1.0
         for i, (word, st) in enumerate(tokens):
             if word == " ":
                 spread = 0.17 + 0.035 * self.pace + 0.04 * self.fatigue
+                # Consume the usual draw so a spacing change keeps the same pen sequence.
                 ratio = float(rng.uniform(1 - spread, 1 + spread))
+                if st.word_gap is not None:
+                    cursor_x += unit * st.size * st.word_gap
+                    continue
                 if opts.enable_speed_variation:
                     previous = tokens[i - 1][0]
                     if previous.endswith((".", "!", "?", ":", ";")):
@@ -1387,11 +1415,14 @@ class RuledEngine:
                 cursor_x += gaps[i] * ratio
                 continue
             marker_color = (st.highlight_color or hl_rgb) if st.highlight else None
-            if active_marker and active_marker[1] != marker_color:
-                self._mark(hl_draw, active_marker, marker_end, baseline_y, unit, rng)
+            if active_marker and (active_marker[1] != marker_color or marker_size != st.size):
+                self._mark(
+                    hl_draw, active_marker, last_word_end, baseline_y, unit * marker_size, rng
+                )
                 active_marker = None
             if marker_color and not active_marker:
                 active_marker = cursor_x, marker_color
+                marker_size = st.size
             wx0 = cursor_x
             cursor_x = self._render_word(
                 t_draw,
@@ -1403,45 +1434,48 @@ class RuledEngine:
                 hl_rgb,
                 st,
                 rng,
-                scale_mult=scale_mult,
-                stroke_mult=stroke_mult,
+                scale_mult=scale_mult * st.size,
+                stroke_mult=stroke_mult * st.size**0.66,
                 line_phase=line_phase,
                 line_arc_amp=line_arc,
             )
-            marker_end = cursor_x
             if not force_underline:
                 if st.underline:
                     if active_ul_start is None:
                         active_ul_start = wx0
                         active_ul_color = st.color or ink_rgb
-                else:
-                    if active_ul_start is not None:
-                        ul_segments.append(
-                            (
-                                active_ul_start,
-                                wx0 - opts.word_spacing * opts.x_height * scale_mult * 0.6,
-                                active_ul_color,
-                            )
-                        )
-                        active_ul_start = None
+                        underline_size = st.size
+                    else:
+                        underline_size = max(underline_size, st.size)
+                elif active_ul_start is not None:
+                    end = last_word_end
+                    if st.size == underline_size == 1.0 and tokens[i - 1][1].word_gap is None:
+                        end = wx0 - opts.word_spacing * opts.x_height * scale_mult * 0.6
+                    ul_segments.append((active_ul_start, end, active_ul_color, underline_size))
+                    active_ul_start = None
+            last_word_end = cursor_x
 
         if active_marker:
-            self._mark(hl_draw, active_marker, marker_end, baseline_y, unit, rng)
+            self._mark(hl_draw, active_marker, last_word_end, baseline_y, unit * marker_size, rng)
         if not force_underline and active_ul_start is not None:
-            ul_segments.append((active_ul_start, cursor_x, active_ul_color))
+            ul_segments.append((active_ul_start, cursor_x, active_ul_color, underline_size))
         if force_underline and cursor_x > x_start:
-            ul_segments.append((x_start - 10.0, cursor_x + 12.0, underline_color or ink_rgb))
+            largest = max(st.size for _, st in tokens)
+            ul_segments.append(
+                (x_start - 10.0, cursor_x + 12.0, underline_color or ink_rgb, largest)
+            )
 
         if ul_segments:
             ul_layer = Image.new("RGBA", ink_layer.size, (0, 0, 0, 0))
             ul_draw = ImageDraw.Draw(ul_layer)
-            uy = (baseline_y + unit * rng.uniform(0.31, 0.47)) * ss
-            for ux0, ux1, uc in ul_segments:
+            depth = rng.uniform(0.31, 0.47)
+            for ux0, ux1, uc, scale in ul_segments:
+                uy = (baseline_y + unit * scale * depth) * ss
                 pen_line(
                     ul_draw,
                     [(ux0 * ss, uy), (ux1 * ss, uy + rng.normal(0, 0.09 * unit * ss))],
                     uc,
-                    opts.stroke_width * stroke_mult * ss * 0.88,
+                    opts.stroke_width * stroke_mult * ss * 0.88 * scale**0.66,
                     rng,
                     opts.pen,
                 )

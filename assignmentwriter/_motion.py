@@ -54,12 +54,44 @@ def bend_stem(points, rng):
     return result
 
 
-def validate_hand(pen, speed, fatigue):
-    """Raise ValueError for an unknown pen or speed, or a fatigue value outside 0 to 1."""
+def validate_hand(
+    pen,
+    speed,
+    fatigue,
+    *,
+    starting_fatigue=0.0,
+    fatigue_rate=1.0,
+    min_spacing=None,
+    max_spacing=None,
+    randomize_space=False,
+):
+    """Check pen settings before a document is measured or a photograph is opened."""
     if pen not in PENS or speed not in SPEEDS:
         raise ValueError(f"Choose a pen from {list(PENS)} and a speed from {list(SPEEDS)}.")
-    if type(fatigue) not in (int, float) or not 0 <= fatigue <= 1:
-        raise ValueError("fatigue must be in the range 0 to 1.")
+    for name, value in (("fatigue", fatigue), ("starting_fatigue", starting_fatigue)):
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError(f"{name} must be in the range 0 to 1.")
+    if (
+        type(fatigue_rate) not in (int, float)
+        or not math.isfinite(fatigue_rate)
+        or fatigue_rate < 0
+    ):
+        raise ValueError("fatigue_rate must be finite and non-negative.")
+    if not isinstance(randomize_space, bool):
+        raise ValueError("randomize_space must be a boolean.")
+    for name, value in (("min_spacing", min_spacing), ("max_spacing", max_spacing)):
+        if value is None:
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and non-negative.")
+    if min_spacing is not None and max_spacing is not None and min_spacing > max_spacing:
+        raise ValueError("min_spacing cannot exceed max_spacing.")
+
+
+def fatigue_at(options, row, capacity):
+    """Return fatigue at this row, counting from the first usable row on each sheet."""
+    change = options.fatigue * row / capacity
+    return min(1.0, options.starting_fatigue + change * options.fatigue_rate)
 
 
 def texture(image, pen, rng):

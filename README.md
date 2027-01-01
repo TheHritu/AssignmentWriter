@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#more-notebook-photos"><b>Notebook&nbsp;photos</b></a>&nbsp;·
+  <a href="#whats-new-in-v31">New&nbsp;in&nbsp;v3.1</a>&nbsp;·
   <a href="#install">Install</a>&nbsp;·
   <a href="#with-using-python">With&nbsp;using&nbsp;python&nbsp;</a>&nbsp;·
   <a href="#style-gallery">Styles</a>&nbsp;·
@@ -39,6 +40,16 @@ Start with a photo of a ruled page. `render_notebook()` detects the lines, follo
 
 [Sample photo](examples/notebooks/v-blank-notebook.jpg) · [Python script](examples/notebooks/write_on_notebook.py) · [Full-size result](examples/notebooks/v-notes-notebook.png) ·
 [Continue existing notes](#continue-a-partly-written-page) · [Fill worksheets](#fill-a-worksheet) · [Draw tables and diagrams](#tables-and-diagrams)
+
+## What's new in v3.1
+
+All seven handwriting styles support these controls on generated pages and blank ruled notebook photos. Existing settings keep their original look.
+
+- **Word spacing** — Set a fixed gap between words or vary it with `min_spacing=0.8, max_spacing=1.4, randomize_space=True` ( **see [Example](docs/assets/radomize-space.png)** ).
+- **Fatigue** — Choose how tired the writing looks at the start of each page with `starting_fatigue`. Set `fatigue_rate=0` to keep it steady or `2` to double the usual rate of change ( **see [Example](docs/assets/fatigue-rates&starting-fatigue.png)** ).
+- **Text size** — Enlarge a phrase with `[size=150%]Key idea[/size]` or shrink a note with `[size=80%]See below[/size]`. The rest of the line keeps its original size ( **see [Example](docs/assets/text-size-formatting.png)** ).
+
+[Spacing and fatigue examples](docs/guide.md#word-spacing-and-fatigue) · [Markdown text sizes](docs/formatting.md#text-size) · [HTML font sizes](docs/formatting.md#html)
 
 ## Install
 

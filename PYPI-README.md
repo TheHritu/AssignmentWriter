@@ -1,8 +1,10 @@
 # AssignmentWriter
 
-AssignmentWriter 3.0.0 turns Markdown into handwritten notes on your own notebook or generated paper. Continue existing notes, fill worksheet blanks and draw tables, force diagrams and chemical structures. Choose one of seven built-in styles and export images or a searchable PDF. Rendering runs locally with Pillow and NumPy.
+AssignmentWriter 3.1.0 turns Markdown into handwritten notes on your own notebook or generated paper. Continue existing notes, fill worksheet blanks and draw tables, force diagrams and chemical structures. Choose one of seven built-in styles and export images or a searchable PDF. Rendering runs locally with Pillow and NumPy.
 
 [Notebook guide](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#write-on-your-own-notebook) · [Formatting](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md) · [Style settings](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#style-gallery) · [Examples](https://github.com/TheHritu/AssignmentWriter/tree/main/examples)
+
+**New in v3.1** — Adjust [word spacing and fatigue](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#word-spacing-and-fatigue) or [resize individual words and phrases](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md#text-size) on generated paper and blank ruled photos.
 
 ## Notebook photos
 

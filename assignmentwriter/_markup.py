@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
@@ -129,6 +130,25 @@ class TextStyle:
     sup: bool = False
     color: Optional[RGB] = None
     highlight_color: Optional[RGB] = None
+    size: float = 1.0
+    size_px: Optional[float] = None
+    # A wrapped space can carry an exact width in x-heights.
+    word_gap: Optional[float] = None
+
+
+def _sized(style: TextStyle, value: str) -> TextStyle:
+    """Return a copy with a relative scale or an absolute lowercase height in pixels."""
+    match = re.fullmatch(r"([0-9]*\.?[0-9]+)(%|em|px)?", value.strip().lower())
+    if not match:
+        raise ValueError("Use a positive text size such as 1.5, 150%, 1.5em or 24px.")
+    amount = float(match[1])
+    if match[2] == "%":
+        amount /= 100
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("Text size must be positive and finite.")
+    if match[2] == "px":
+        return replace(style, size=1.0, size_px=amount)
+    return replace(style, size=style.size * amount)
 
 
 @dataclass
@@ -149,7 +169,7 @@ class Block:
 
 
 _MD_INLINE_RE = re.compile(
-    r"(\*\*.*?\*\*|__.*?__|~~.*?~~|==.*?==|<u>.*?</u>|<sub>.*?</sub>|<sup>.*?</sup>|~[^~\n]+?~|\^[^\^\n]+?\^|\*[^*\n]+?\*|`[^`\n]+?`|\[color=[^\]]+\].*?\[/color\])",
+    r"(\*\*.*?\*\*|__.*?__|~~.*?~~|==.*?==|<u>.*?</u>|<sub>.*?</sub>|<sup>.*?</sup>|~[^~\n]+?~|\^[^\^\n]+?\^|\*[^*\n]+?\*|`[^`\n]+?`|\[color=[^\]]+\].*?\[/color\]|\[size=[^\]]*\].*?\[/size\])",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -199,6 +219,10 @@ def _parse_markdown_inline(text: str, base_style: Optional[TextStyle] = None) ->
         elif token.startswith("`") and token.endswith("`"):
             inner_style = replace(style, color=style.color or (122, 34, 48))
             spans.extend(_parse_markdown_inline(token[1:-1], inner_style))
+        elif lower.startswith("[size="):
+            end_bracket = token.index("]")
+            inner_style = _sized(style, token[6:end_bracket])
+            spans.extend(_parse_markdown_inline(token[end_bracket + 1 : -7], inner_style))
         elif lower.startswith("[color=") and lower.endswith("[/color]"):
             end_bracket = token.find("]")
             color_name = token[7:end_bracket]
@@ -314,6 +338,12 @@ class _HandwritingHTMLParser(HTMLParser):
         name = tag.lower()
         attributes = {k.lower(): (v or "") for k, v in attrs}
         style = replace(self.style_stack[-1])
+        if name == "font" and "size" in attributes:
+            style = _sized(style, attributes["size"])
+        for declaration in attributes.get("style", "").split(";"):
+            key, _, value = declaration.partition(":")
+            if key.strip().lower() == "font-size":
+                style = _sized(style, value)
 
         if name in ("h1", "h2", "h3"):
             self._flush()
@@ -480,7 +510,9 @@ def parse_input(text: str, fmt: str = "auto") -> List[Block]:
     has_block_html = bool(
         re.search(r"<(html|body|div|p|h[1-6]|ul|ol|li|blockquote|br|hr)\b", text, re.I)
     )
-    has_markdown = bool(re.search(r"(^#{1,3}\s|\*\*|==|\[color=|~~|^\s*[-*]\s)", text, re.M))
+    has_markdown = bool(
+        re.search(r"(^#{1,3}\s|\*\*|==|\[(?:color|size)=|~~|^\s*[-*]\s)", text, re.M)
+    )
     if has_block_html:
         return parse_html(text)
     if re.search(r"<(b|strong|i|em|u|s|del|mark|span|font)\b", text, re.I) and not has_markdown:

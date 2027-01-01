@@ -25,7 +25,7 @@ python -m pip install .
 python -m assignmentwriter list
 ```
 
-Check that `assignmentwriter --version` prints `assignmentwriter 3.0.0`. Run `python -m assignmentwriter` in place of `assignmentwriter` if the executable is missing from your PATH.
+Check that `assignmentwriter --version` prints `assignmentwriter 3.1.0`. Run `python -m assignmentwriter` in place of `assignmentwriter` if the executable is missing from your PATH.
 
 </details>
 
@@ -250,12 +250,41 @@ The letter shapes change with the entry stroke and surrounding letters. The rend
 
 Choose `--pen ballpoint` for the default texture, `gel` for fuller coverage, `pencil` for grain or `fountain` for directional strokes. Select ink separately, for example `--pen pencil --ink graphite`. Pressure, baseline movement, pace and slant carry across nearby words. The renderer changes the ending of a stroke according to its neighbours.
 
-`--speed careful`, `normal` and `rushed` change letter spacing and variation. `--fatigue` runs from 0 to 1 and controls gradual changes down a page. Its default is 0.35. Set `--seed` for a repeatable render using the same options, source and library versions. The default seed is 42 on generated paper and 77 on a photograph. Mark intentional corrections with `~~old~~ new`. The program never invents mistakes in the source.
+`--speed careful`, `normal` and `rushed` change the writing rhythm and natural spacing. `--fatigue` runs from 0 to 1 and controls gradual changes down a page. Its default is 0.35. Set `--seed` for a repeatable render using the same options, source and library versions. The default seed is 42 on generated paper and 77 on a photograph. Mark intentional corrections with `~~old~~ new`. The program never invents mistakes in the source.
 
 ```bash
 assignmentwriter -s neat --pen gel --speed careful --fatigue 0.2 -f examples/notes.md -o revision.pdf
 assignmentwriter -s letter --pen pencil --ink graphite --speed rushed "A quick note" -o pencil.png
 ```
+
+### Word spacing and fatigue
+
+All seven styles accept the same settings on generated pages and blank notebook photos.
+
+```python
+from assignmentwriter import Assignment, AssignmentConfigOptions
+from assignmentwriter.plugins import render_notebook
+
+hand = dict(
+    style="neat", seed=42,
+    min_spacing=0.8, max_spacing=1.4, randomize_space=True,
+    starting_fatigue=0.1, fatigue_rate=1.5,
+)
+notes = "The first leaves appear.\nMeasure the plant again tomorrow."
+pages = Assignment(AssignmentConfigOptions(text=notes, **hand)).create()
+photo = render_notebook("examples/notebooks/spiral.jpg", notes, **hand)
+```
+
+**Word spacing** uses the height of a lowercase x as its unit. If that height is 20 pixels, the example above leaves 16 to 28 pixels between words. Each style keeps its usual letter shapes and joins. [Inline text size](formatting.md#text-size) scales each gap with the word that follows it.
+
+- **Fixed spacing** — Set either `min_spacing` or `max_spacing` to a non-negative value. If you set both, the default `randomize_space=False` uses their midpoint.
+- **Variable spacing** — Set `min_spacing < max_spacing` and enable `randomize_space=True` to choose a new gap for each pair of words. Reuse the same seed to reproduce the gaps. The equivalent CLI flags are `--min-spacing 0.8 --max-spacing 1.4 --randomize-space`.
+
+Both bounds default to `None`, so `randomize_space=True` on its own keeps the style's usual spacing.
+
+**Fatigue** starts at `starting_fatigue` on each page, then increases with the fraction of rows used. The default starting level is `0`. The existing `fatigue` setting controls the amount of change over a page, with `0.35` as the default. Both levels accept values from `0` to `1`.
+
+`fatigue_rate` multiplies that change. Use `1` for the original pace, `0.5` for half speed, `2` for twice the speed or `0` to hold the starting level constant. The rate must be non-negative. The resulting fatigue never exceeds `1`.
 
 ## Style gallery
 
@@ -342,6 +371,9 @@ Search uses the typeset text and the original equation and diagram commands. Sel
 | `auto_symbols=False`                                    | `--no-auto-symbols`                                             | [Symbol shortcuts](formatting.md#text-and-lists)                                            |
 | `page_numbers=True`                                     | `--page-numbers`                                                | Add page numbers                                                         |
 | `pen`, `speed`, `fatigue`                               | `--pen`, `--speed`, `--fatigue`                                 | Ink texture, writing rhythm and drift down the page                      |
+| `min_spacing`, `max_spacing`                             | `--min-spacing`, `--max-spacing`                                | Fixed word gap or bounds in x-heights                                    |
+| `randomize_space=True`                                  | `--randomize-space`                                             | Vary the gap between words within the chosen range                       |
+| `starting_fatigue`, `fatigue_rate`                       | `--starting-fatigue`, `--fatigue-rate`                          | Initial fatigue and rate of change on each page                          |
 | `seed`                                                  | `--seed`                                                        | Repeatable variation, default `42` on generated paper and `77` on photos |
 | `x_height`, `line_spacing`, `stroke_width`, `slant_deg` | `--x-height`, `--line-spacing`, `--stroke-width`, `--slant-deg` | Letter size, row spacing, pen width and slant                            |
 
