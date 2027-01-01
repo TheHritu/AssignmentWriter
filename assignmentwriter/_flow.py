@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 HEADINGS = {"h1", "h2", "h3"}
 LISTS = {"bullet", "todo", "done", "continued"}
@@ -24,7 +25,22 @@ def _word_groups(spans):
     return words
 
 
-def _fit_lines(words, widths, gaps, width):
+def _word_gaps(engine, count):
+    """Plan explicit word gaps in x-heights, or leave spacing to the selected hand."""
+    opts = engine.opts
+    low, high = opts.min_spacing, opts.max_spacing
+    if low is None and high is None:
+        return None
+    if low is None:
+        return [high] * count
+    if high is None:
+        return [low] * count
+    if opts.randomize_space and low != high:
+        return engine.spacing_rng.uniform(low, high, count).tolist()
+    return [low * 0.5 + high * 0.5] * count
+
+
+def _fit_lines(words, widths, gaps, width, *, allow_squeeze=True):
     """Return ranges of words fitting width, counting both word widths and gaps."""
     lines = []
     start = 0
@@ -42,8 +58,10 @@ def _fit_lines(words, widths, gaps, width):
             trial = used + gaps[end - 1] + widths[end]
             if trial > width:
                 # Squeeze up to four spaces if it saves a line for the last word.
-                if end + 1 == len(words) and trial - width <= 0.16 * sum(
-                    gaps[max(start, end - 4) : end]
+                if (
+                    allow_squeeze
+                    and end + 1 == len(words)
+                    and trial - width <= 0.16 * sum(gaps[max(start, end - 4) : end])
                 ):
                     end += 1
                 break
@@ -77,12 +95,24 @@ def wrap(engine, spans, width, size):
     if not words:
         return []
 
-    widths = [
-        sum(engine._measure_word(text, size, style) for text, style in word) for word in words
-    ]
     unit = engine.opts.x_height * size
-    gaps = [unit * engine.gap(left[-1][0], right[0][0]) for left, right in zip(words, words[1:])]
-    lines = _fit_lines(words, widths, gaps, width)
+    for word in words:
+        for i, (text, style) in enumerate(word):
+            if style.size_px is not None:
+                word[i] = text, replace(style, size=style.size * style.size_px / unit, size_px=None)
+
+    widths = [
+        sum(engine._measure_word(text, size * style.size, style) for text, style in word)
+        for word in words
+    ]
+    # Sample once before wrapping. A gap that survives a line break travels
+    # with its space token so drawing uses exactly the same width.
+    planned = _word_gaps(engine, len(words) - 1)
+    gaps = []
+    for i, (left, right) in enumerate(zip(words, words[1:])):
+        gap = engine.gap(left[-1][0], right[0][0]) if planned is None else planned[i]
+        gaps.append(unit * right[0][1].size * gap)
+    lines = _fit_lines(words, widths, gaps, width, allow_squeeze=planned is None)
     _balance_lines(lines, widths, gaps, width)
 
     result = []
@@ -91,7 +121,10 @@ def wrap(engine, spans, width, size):
         for i in range(start, end):
             if i != start:
                 # The space takes the style of the word that follows it.
-                line.append((" ", words[i][0][1]))
+                style = words[i][0][1]
+                if planned is not None:
+                    style = replace(style, word_gap=planned[i - 1])
+                line.append((" ", style))
             line.extend(words[i])
         result.append(line)
     return result

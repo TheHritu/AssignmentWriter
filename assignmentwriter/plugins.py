@@ -110,6 +110,11 @@ def iter_notebook_pages(
     speed: str = "normal",
     pen: str = "ballpoint",
     fatigue: float = 0.35,
+    min_spacing: Optional[float] = None,
+    max_spacing: Optional[float] = None,
+    randomize_space: bool = False,
+    starting_fatigue: float = 0.0,
+    fatigue_rate: float = 1.0,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
 ) -> Iterator[Image.Image]:
     """Render notebook pages as they are needed.
@@ -129,6 +134,11 @@ def iter_notebook_pages(
         speed: Writing pace ("careful", "normal" or "rushed").
         pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
         fatigue: Amount of gradual variation down the page, from 0 to 1.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
 
     Returns:
@@ -150,6 +160,11 @@ def iter_notebook_pages(
         speed=speed,
         pen=pen,
         fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
         layout=layout,
     )
 
@@ -170,6 +185,11 @@ def render_notebook(
     speed: str = "normal",
     pen: str = "ballpoint",
     fatigue: float = 0.35,
+    min_spacing: Optional[float] = None,
+    max_spacing: Optional[float] = None,
+    randomize_space: bool = False,
+    starting_fatigue: float = 0.0,
+    fatigue_rate: float = 1.0,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
 ) -> AssignmentResult:
     """Write notes on one or more blank notebook photos.
@@ -189,6 +209,11 @@ def render_notebook(
         speed: Writing pace ("careful", "normal" or "rushed").
         pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
         fatigue: Amount of gradual variation down the page, from 0 to 1.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
 
     Returns:
@@ -210,6 +235,11 @@ def render_notebook(
         speed=speed,
         pen=pen,
         fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
         layout=layout,
     )
     inputs = [photo_path] if isinstance(photo_path, (str, Path)) else list(photo_path)

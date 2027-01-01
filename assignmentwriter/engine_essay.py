@@ -352,6 +352,12 @@ def iter_essay_pages(
     seed: int = 42,
     page_numbers: bool = False,
     plain: bool = False,
+    fatigue: float = 0.35,
+    min_spacing: Optional[float] = None,
+    max_spacing: Optional[float] = None,
+    randomize_space: bool = False,
+    starting_fatigue: float = 0.0,
+    fatigue_rate: float = 1.0,
 ) -> Iterator[Image.Image]:
     """Yield one Pillow image per page of essay text.
 
@@ -377,6 +383,12 @@ def iter_essay_pages(
         seed: Non-negative integer for repeatable strokes.
         page_numbers: Add a number to each page.
         plain: Treat the input as literal text.
+        fatigue: Change in fatigue over one page at the default rate.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
     """
     opts = RenderOptions(
         page_width=page_width,
@@ -390,6 +402,12 @@ def iter_essay_pages(
         slant_deg=slant_deg,
         stroke_width=stroke_width,
         letter_spacing=letter_spacing,
+        fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
         word_spacing=word_spacing,
         ink_color=ink_rgb,
         heading_color=heading_rgb,
@@ -432,6 +450,11 @@ class RenderOptions:
     speed: str = "normal"
     pen: str = "ballpoint"
     fatigue: float = 0.35
+    min_spacing: Optional[float] = None
+    max_spacing: Optional[float] = None
+    randomize_space: bool = False
+    starting_fatigue: float = 0.0
+    fatigue_rate: float = 1.0
 
 
 class HandwritingEngine:

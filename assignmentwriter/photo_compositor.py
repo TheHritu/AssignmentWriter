@@ -12,7 +12,7 @@ from PIL import Image, ImageFilter
 
 from . import engine_essay as he_essay
 from ._layout import draw_line, essay_engine, plan, take_page
-from ._motion import texture
+from ._motion import fatigue_at, texture
 from ._ruled import RenderOptions
 from .notebook import layout_for, prepare, sources
 
@@ -571,7 +571,7 @@ def _draw_sheet(sheet, rows, engine, colors, rng):
     for row in rows:
         baseline_index = index + row.above
         opts.top_margin = float(_eval_poly(sheet.curves[sheet.start], width * 0.5))
-        engine.fatigue = opts.fatigue * (index - sheet.start) / sheet.capacity
+        engine.fatigue = fatigue_at(opts, index - sheet.start, sheet.capacity)
         index += row.count
         if row.kind == "blank":
             continue
@@ -639,6 +639,11 @@ def iter_engine_pages(
     pen="ballpoint",
     speed="normal",
     fatigue=0.35,
+    min_spacing=None,
+    max_spacing=None,
+    randomize_space=False,
+    starting_fatigue=0.0,
+    fatigue_rate=1.0,
     margin_pad_1x=None,
     preflight=None,
 ):
@@ -665,6 +670,11 @@ def iter_engine_pages(
         pen: Pen texture and pressure profile.
         speed: Writing pace, which affects spacing and movement.
         fatigue: How much the hand varies down the page, from 0 to 1.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
         margin_pad_1x: Left padding in original pixels. By default it follows row spacing.
         preflight: If given, populate this report and yield no images.
     """
@@ -705,6 +715,11 @@ def iter_engine_pages(
         speed=speed,
         pen=pen,
         fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
     )
     for key, value in (
         ("slant_deg", slant_deg),

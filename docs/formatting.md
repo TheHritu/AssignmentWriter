@@ -1,6 +1,6 @@
 # Formatting handwritten notes
 
-[README](../README.md) · [Notebook guide](guide.md#write-on-your-own-notebook) · [Text](#text-and-lists) · [Maths](#maths) · [Tables](#tables) · [Diagrams](#diagrams) · [HTML](#html)
+[README](../README.md) · [Notebook guide](guide.md#write-on-your-own-notebook) · [Text](#text-and-lists) · [Size](#text-size) · [Maths](#maths) · [Tables](#tables) · [Diagrams](#diagrams) · [HTML](#html)
 
 Start with a UTF-8 Markdown file, or pass the same text to Python. This example produces the [falling-ball PDF](../results/falling-ball.pdf).
 
@@ -41,6 +41,7 @@ In Python, put an `r` before a string containing backslashes. For the CLI, save 
 | `H~2~O`, `x^2^` | Subscript, superscript |
 | `CO<sub>2</sub>`, `x<sup>2</sup>`, `<u>result</u>` | Inline alternatives |
 | `[color=#9c2024]Important[/color]` | A different ink colour for one phrase |
+| `[size=125%]Main idea[/size]` | [Larger text](#text-size) within a line |
 | `` `velocity` `` | Code in contrasting ink |
 | `- Measure the height`, `1. Record the time` | Bullet or numbered item |
 | `- [ ] Repeat`, `- [x] Done` | Empty or checked box |
@@ -50,6 +51,23 @@ In Python, put an `r` before a string containing backslashes. For the CLI, save 
 Start each heading, list item or quotation on a new line. Leave a blank line between paragraphs. See [the rain journal](../examples/field-notes.md) for a longer example.
 
 **Symbol shortcuts.** All styles except Essay convert `->`, `<-`, `<->`, `=>`, `+/-`, `!=`, `<=` and `>=` in ordinary text. To keep those characters on generated paper, set `auto_symbols=False` or pass `--no-auto-symbols`.
+
+## Text size
+
+Use `[size=...]` around a word or phrase on generated paper or a blank ruled photo. Close the tag on the same line. You can combine it with colour, emphasis and highlighting.
+
+```text
+[size=150%]**Key idea**[/size] The slope gives the velocity.
+[size=0.8]Note the units.[/size] The result is [size=24px]==5 m/s==[/size].
+```
+
+- `150%`, `1.5` and `1.5em` all mean one and a half times the surrounding size, including in headings.
+- `24px` sets the height of a lowercase x to 24 pixels on the working page. On a series of photos, the first photo sets the scale and later pages follow their ruling. Use percentages to keep the same proportions across notebooks.
+- Use a positive number. Larger words wrap earlier and can occupy extra ruled rows. The original size resumes after `[/size]`.
+
+To change the whole page, use `x_height` on generated paper or `x_height_ratio` on a notebook photo.
+
+[Word spacing](guide.md#word-spacing-and-fatigue) scales with the word after the space. At `150%`, a 20-pixel gap becomes 30 pixels.
 
 ## Maths
 
@@ -148,10 +166,10 @@ Generated pages in `cursive`, `neat`, `letter`, `css`, `quill` and `scholar` sup
 ```html
 <h2>Water</h2>
 <p>Write <b>H<sub>2</sub>O</b> and <mark>check the units</mark>.</p>
-<p><span style="color:#9c2024">Repeat the reading.</span></p>
+<p><span style="color:#9c2024; font-size:125%">Repeat the reading.</span></p>
 ```
 
-You can also use `<i>`, `<u>`, `<s>`, `<sup>`, `<blockquote>`, `<ul>`, `<ol>` and `<li>`. For equations, tables and drawings, choose Markdown.
+Use `font-size` with the same [size units](#text-size) as Markdown. You can also use `<i>`, `<u>`, `<s>`, `<sup>`, `<blockquote>`, `<ul>`, `<ol>` and `<li>`. For equations, tables and drawings, choose Markdown.
 
 ## When something does not fit
 

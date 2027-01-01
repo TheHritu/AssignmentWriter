@@ -76,6 +76,7 @@ signoff-cover/
 !/docs/assets
 
 # Local development and release checks
+/deploy.md
 /CHANGELOG.md
 /CONTRIBUTING.md
 /tests/

@@ -135,6 +135,11 @@ class AssignmentConfigOptions:
         speed: Writing pace, from "careful" through "normal" to "rushed".
         pen: Stroke texture, such as "ballpoint", "gel", "fountain" or "pencil".
         fatigue: Strength of the gradual change in handwriting, from 0 to 1.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
     """
 
     text: Optional[str] = None
@@ -158,6 +163,11 @@ class AssignmentConfigOptions:
     speed: str = "normal"
     pen: str = "ballpoint"
     fatigue: float = 0.35
+    min_spacing: Optional[float] = None
+    max_spacing: Optional[float] = None
+    randomize_space: bool = False
+    starting_fatigue: float = 0.0
+    fatigue_rate: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate the document settings and fill in the default paper for the chosen style."""
@@ -168,7 +178,16 @@ class AssignmentConfigOptions:
         if self.fmt not in ("auto", "plain", "markdown", "html"):
             raise ValueError("Choose auto, plain, markdown or html as the input format.")
         validate_seed(self.seed)
-        validate_hand(self.pen, self.speed, self.fatigue)
+        validate_hand(
+            self.pen,
+            self.speed,
+            self.fatigue,
+            min_spacing=self.min_spacing,
+            max_spacing=self.max_spacing,
+            randomize_space=self.randomize_space,
+            starting_fatigue=self.starting_fatigue,
+            fatigue_rate=self.fatigue_rate,
+        )
         validate_dimensions(
             x_height=self.x_height, stroke_width=self.stroke_width, line_spacing=self.line_spacing
         )
@@ -373,6 +392,11 @@ class Assignment:
             speed=config.speed,
             pen=config.pen,
             fatigue=config.fatigue,
+            min_spacing=config.min_spacing,
+            max_spacing=config.max_spacing,
+            randomize_space=config.randomize_space,
+            starting_fatigue=config.starting_fatigue,
+            fatigue_rate=config.fatigue_rate,
             **overrides,
         )
         return module.HandwritingEngine(options), text, paper
@@ -439,6 +463,11 @@ def write_on_photo(
     speed: str = "normal",
     pen: str = "ballpoint",
     fatigue: float = 0.35,
+    min_spacing: Optional[float] = None,
+    max_spacing: Optional[float] = None,
+    randomize_space: bool = False,
+    starting_fatigue: float = 0.0,
+    fatigue_rate: float = 1.0,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
     overwrite: bool = True,
 ) -> Path:
@@ -460,6 +489,11 @@ def write_on_photo(
         speed: Writing pace ("careful", "normal" or "rushed").
         pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
         fatigue: Amount of gradual variation down the page, from 0 to 1.
+        min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
+        max_spacing: Maximum spacing. A single bound sets a fixed gap.
+        randomize_space: Vary the gap between words within the specified range.
+        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
         overwrite: If False, refuse to replace an existing output.
 
@@ -491,6 +525,11 @@ def write_on_photo(
         speed=speed,
         pen=pen,
         fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
         layout=layout,
     )
     return photo_compositor._save_first_page(pages, str(out_path), overwrite=overwrite)
@@ -513,6 +552,11 @@ def _photo_pages(
     speed: str = "normal",
     pen: str = "ballpoint",
     fatigue: float = 0.35,
+    min_spacing: Optional[float] = None,
+    max_spacing: Optional[float] = None,
+    randomize_space: bool = False,
+    starting_fatigue: float = 0.0,
+    fatigue_rate: float = 1.0,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
     preflight: Optional[PreflightReport] = None,
 ) -> Iterator[Image.Image]:
@@ -529,7 +573,16 @@ def _photo_pages(
     if not geometry_only and (not isinstance(text, str) or not text.strip()):
         raise ValueError("Provide some text to write on the notebook.")
     layout = layout_for(layout, start_row)
-    validate_hand(pen, speed, fatigue)
+    validate_hand(
+        pen,
+        speed,
+        fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
+    )
     validate_dimensions(x_height_ratio=x_height_ratio, stroke_width=stroke_width)
     if not isinstance(style, str):
         raise ValueError("Style must be a string.")
@@ -543,6 +596,11 @@ def _photo_pages(
         pen=pen,
         speed=speed,
         fatigue=fatigue,
+        min_spacing=min_spacing,
+        max_spacing=max_spacing,
+        randomize_space=randomize_space,
+        starting_fatigue=starting_fatigue,
+        fatigue_rate=fatigue_rate,
         preflight=preflight,
     )
 

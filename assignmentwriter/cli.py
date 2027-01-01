@@ -84,6 +84,19 @@ def _hand_options(p):
     p.add_argument(
         "--fatigue", type=float, default=0.35, help="gradual changes down a page, 0 to 1"
     )
+    p.add_argument("--min-spacing", type=float, help="minimum word spacing in x-heights")
+    p.add_argument("--max-spacing", type=float, help="maximum word spacing in x-heights")
+    p.add_argument(
+        "--randomize-space",
+        action="store_true",
+        help="vary gaps between words within the spacing range",
+    )
+    p.add_argument(
+        "--starting-fatigue", type=float, default=0.0, help="initial fatigue on each page, 0 to 1"
+    )
+    p.add_argument(
+        "--fatigue-rate", type=float, default=1.0, help="fatigue multiplier (0 for no change)"
+    )
 
 
 def _photo_parser(command: str, description: str, *, required=True) -> argparse.ArgumentParser:
@@ -239,6 +252,11 @@ def _cmd_photo(argv: List[str], *, paginate: bool = False) -> int:
         speed=args.speed,
         pen=args.pen,
         fatigue=args.fatigue,
+        min_spacing=args.min_spacing,
+        max_spacing=args.max_spacing,
+        randomize_space=args.randomize_space,
+        starting_fatigue=args.starting_fatigue,
+        fatigue_rate=args.fatigue_rate,
         enhance=not args.no_enhance,
         stroke_width=args.stroke_width,
         x_height_ratio=args.x_height_ratio,
@@ -267,7 +285,20 @@ def _cmd_notebook(argv: List[str]) -> int:
 
 def _preflight(args, parser):
     """Return a PreflightReport for args, using parser to report incompatible options."""
-    shared = ("style", "speed", "stroke_width", "ink", "heading_color", "pen", "fatigue")
+    shared = (
+        "style",
+        "speed",
+        "stroke_width",
+        "ink",
+        "heading_color",
+        "pen",
+        "fatigue",
+        "min_spacing",
+        "max_spacing",
+        "randomize_space",
+        "starting_fatigue",
+        "fatigue_rate",
+    )
     settings = {name: getattr(args, name) for name in shared}
     # Generated paper and photos have different default seeds. Zero is valid for both.
     if args.seed is not None:
