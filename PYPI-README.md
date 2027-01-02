@@ -1,8 +1,14 @@
 # AssignmentWriter
 
-AssignmentWriter 3.1.0 turns Markdown into handwritten notes on your own notebook or generated paper. Continue existing notes, fill worksheet blanks and draw tables, force diagrams and chemical structures. Choose one of seven built-in styles and export images or a searchable PDF. Rendering runs locally with Pillow and NumPy.
+AssignmentWriter 3.5.0 turns Markdown into handwritten notes on your own notebook or generated paper. Continue existing notes, fill worksheet blanks and draw tables, force diagrams and chemical structures. Choose one of seven built-in styles and export images or a searchable PDF. Rendering runs locally with Pillow and NumPy.
 
 [Notebook guide](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#write-on-your-own-notebook) · [Formatting](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md) · [Style settings](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#style-gallery) · [Examples](https://github.com/TheHritu/AssignmentWriter/tree/main/examples)
+
+**New in v3.5** — Choose `pen="fountain"` for the page or add `[pen=marker]**Important**[/pen]` to your Markdown. All seven handwriting styles support [pen simulation](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#advanced-pen-simulation). Use `AdditionalPenConfig` to adjust the nib, pressure and ink flow. Set colours with `ink`, `heading_color` or inline formatting.
+
+[Compare all six pens](https://raw.githubusercontent.com/TheHritu/AssignmentWriter/main/docs/assets/advanced-pens.png) · [Six notebook pages (PDF)](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/assets/advanced-pens.pdf) · [Mix pens with formatting](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md#inline-pens) · [Python examples](https://github.com/TheHritu/AssignmentWriter/blob/main/examples/advanced_pens.py)
+
+**Fatigue controls** — Raise the [fatigue limit](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#word-spacing-and-fatigue) with `max_fatigue=10` and carry fatigue across pages with `continuous_fatigue=True`. Compare [page 1](https://raw.githubusercontent.com/TheHritu/AssignmentWriter/main/docs/assets/max-fatigue.png) and [page 2](https://raw.githubusercontent.com/TheHritu/AssignmentWriter/main/docs/assets/continuous-fatigue.pdf) from the same notebook.
 
 **New in v3.1** — Adjust [word spacing and fatigue](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/guide.md#word-spacing-and-fatigue) or [resize individual words and phrases](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md#text-size) on generated paper and blank ruled photos.
 
@@ -77,6 +83,8 @@ The pink overlay shows protected areas, including faint pencil marks. Check that
 Writing starts after the last detected text row. Pass `start_row=0` to fill earlier gaps. Text can fit on either side of a drawing. A table or diagram needs a clear patch of consecutive rows. If the content cannot fit, `write()` raises `ValueError`. See [formatting on partly written pages](https://github.com/TheHritu/AssignmentWriter/blob/main/docs/formatting.md#choose-an-input-format).
 
 ### Fill a worksheet
+
+Save a photo of your worksheet as `worksheet.jpg`. This example fills the first and third blanks. Adjust the numbers to match your preview.
 
 ```python
 from assignmentwriter.plugins import inspect_page
@@ -176,13 +184,15 @@ For long documents such as the [rain journal](https://github.com/TheHritu/Assign
 
 ## CLI
 
+Run the commands that use `examples/` from the [repository root](https://github.com/TheHritu/AssignmentWriter), or replace the paths with your own files.
+
 ```bash
 assignmentwriter list
 assignmentwriter -s neat -f examples/academic.md --paper white --ink blue --heading-color red --x-height 15 --line-spacing 60 --searchable -o lab.pdf
 assignmentwriter "My first page" -s neat -o hello.png
-assignmentwriter preview -i page.jpg --start-row 2 --save-layout paper.json -o guides.png
-assignmentwriter doctor -i page.jpg --layout paper.json -s neat -f notes.md --json
-assignmentwriter notebook -i page.jpg --layout paper.json -s neat -f notes.md --searchable --no-overwrite -o notes.pdf
+assignmentwriter preview -i examples/notebook.png --start-row 1 --save-layout paper.json -o guides.png
+assignmentwriter doctor -i examples/notebook.png --layout paper.json -s neat --x-height-ratio 0.27 -f examples/free-fall.md --json
+assignmentwriter notebook -i examples/notebook.png --layout paper.json -s neat --x-height-ratio 0.27 -f examples/free-fall.md --searchable --no-overwrite -o notes.pdf
 ```
 
 Use `doctor --strict` for status 1 on warnings. Run `python -m assignmentwriter` if the console shortcut is unavailable.

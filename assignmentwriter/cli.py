@@ -14,6 +14,7 @@ from PIL import Image
 
 from . import (
     INKS,
+    AdditionalPenConfig,
     Assignment,
     AssignmentConfigOptions,
     NotebookLayout,
@@ -24,10 +25,11 @@ from . import (
     save_pdf,
     write_on_photo,
 )
-from ._motion import PENS, SPEEDS
+from ._motion import SPEEDS
 from ._output import OutputBatch
 from ._validation import UnsupportedCharacterWarning
 from .diagnostics import PreflightReport
+from .pens.profiles import MODELS, QUALITY, SURFACES
 from .plugins import check_notebook, iter_notebook_pages, preview_notebook
 
 _INPUT_ERRORS = (OSError, ValueError, RuntimeError, Image.DecompressionBombError)
@@ -47,7 +49,7 @@ def _cmd_list(argv) -> int:
                     "version": __version__,
                     "styles": {name: available_papers(name) for name in available_styles()},
                     "inks": list(INKS),
-                    "pens": list(PENS),
+                    "pens": list(MODELS),
                     "speeds": list(SPEEDS),
                     "commands": ["list", *PLUGINS],
                 }
@@ -57,7 +59,7 @@ def _cmd_list(argv) -> int:
     print("Styles:", ", ".join(available_styles()))
     print("Papers:", ", ".join(available_papers()))
     print("Inks:  ", ", ".join(INKS.keys()), "(or any 6-digit hex color)")
-    print("Pens:", ", ".join(PENS))
+    print("Pens:", ", ".join(MODELS))
     print("Speeds:", ", ".join(SPEEDS))
     print("Commands:", ", ".join(["list", *PLUGINS]))
     return 0
@@ -78,9 +80,15 @@ def _hand_options(p):
     p.add_argument(
         "--speed", choices=SPEEDS, default="normal", help="writing pace (default: normal)"
     )
-    p.add_argument(
-        "--pen", choices=PENS, default="ballpoint", help="pen texture (default: ballpoint)"
-    )
+    p.add_argument("--pen", choices=MODELS, help="pen to simulate (default: ballpoint)")
+    p.add_argument("--pen-profile", type=Path, help="saved .awpen profile")
+    p.add_argument("--paper-surface", choices=SURFACES)
+    p.add_argument("--pen-quality", choices=QUALITY)
+    p.add_argument("--nib-angle-deg", type=float)
+    p.add_argument("--ink-flow", type=float)
+    p.add_argument("--pressure-gain", type=float)
+    p.add_argument("--motion-speed", type=float, help="simulated x-heights per second")
+    p.add_argument("--pen-seed", type=int)
     p.add_argument(
         "--fatigue", type=float, default=0.35, help="gradual changes down a page, 0 to 1"
     )
@@ -92,10 +100,18 @@ def _hand_options(p):
         help="vary gaps between words within the spacing range",
     )
     p.add_argument(
-        "--starting-fatigue", type=float, default=0.0, help="initial fatigue on each page, 0 to 1"
+        "--starting-fatigue", type=float, default=0.0, help="initial fatigue, 0 to --max-fatigue"
     )
     p.add_argument(
         "--fatigue-rate", type=float, default=1.0, help="fatigue multiplier (0 for no change)"
+    )
+    p.add_argument(
+        "--max-fatigue", type=float, default=1.0, help="non-negative fatigue limit (default: 1)"
+    )
+    p.add_argument(
+        "--continuous-fatigue",
+        action="store_true",
+        help="start each new page at the previous page's final fatigue level",
     )
 
 
@@ -141,11 +157,21 @@ def _layout(args):
     )
 
 
+def _pen_config(args) -> Optional[AdditionalPenConfig]:
+    """Collect the optional pen flags without changing the command-line interface."""
+    values = {name: getattr(args, name) for name in AdditionalPenConfig.__dataclass_fields__}
+    return AdditionalPenConfig(**values) if any(v is not None for v in values.values()) else None
+
+
 def _sources(args):
     """Return the input paths in args that must be protected during export."""
     return list(getattr(args, "image", None) or []) + [
         Path(f)
-        for f in (getattr(args, "file", None), getattr(args, "layout", None))
+        for f in (
+            getattr(args, "file", None),
+            getattr(args, "layout", None),
+            getattr(args, "pen_profile", None),
+        )
         if f is not None
     ]
 
@@ -251,12 +277,15 @@ def _cmd_photo(argv: List[str], *, paginate: bool = False) -> int:
         heading_color=args.heading_color,
         speed=args.speed,
         pen=args.pen,
+        paper_surface=args.paper_surface,
         fatigue=args.fatigue,
         min_spacing=args.min_spacing,
         max_spacing=args.max_spacing,
         randomize_space=args.randomize_space,
         starting_fatigue=args.starting_fatigue,
         fatigue_rate=args.fatigue_rate,
+        max_fatigue=args.max_fatigue,
+        continuous_fatigue=args.continuous_fatigue,
         enhance=not args.no_enhance,
         stroke_width=args.stroke_width,
         x_height_ratio=args.x_height_ratio,
@@ -265,6 +294,7 @@ def _cmd_photo(argv: List[str], *, paginate: bool = False) -> int:
     try:
         _check_destinations(args, [target])
         options["layout"] = _layout(args)
+        options["pen_config"] = _pen_config(args)
         text = Path(args.file).read_text(encoding="utf-8-sig") if args.file else args.text
         if not paginate:
             if len(args.image) != 1:
@@ -298,8 +328,11 @@ def _preflight(args, parser):
         "randomize_space",
         "starting_fatigue",
         "fatigue_rate",
+        "max_fatigue",
+        "continuous_fatigue",
     )
     settings = {name: getattr(args, name) for name in shared}
+    settings.update(pen_config=_pen_config(args), paper_surface=args.paper_surface)
     # Generated paper and photos have different default seeds. Zero is valid for both.
     if args.seed is not None:
         settings["seed"] = args.seed
@@ -376,6 +409,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     Invalid command-line options raise SystemExit through argparse.
     """
     args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "pens":
+        from .pens.command import main as pens_command
+
+        return pens_command(args_list[1:])
     if args_list and args_list[0] == "list":
         return _cmd_list(args_list[1:])
     if args_list and args_list[0] in PLUGINS:
@@ -384,7 +421,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="assignmentwriter",
         description="Write text onto ruled paper, or onto a notebook photo.",
-        epilog="Commands: list, doctor (check fit), photo (one page), preview (alignment), notebook (all pages). "
+        epilog="Commands: pens (compare and tune), list, doctor (check fit), photo (one page), preview (alignment), notebook (all pages). "
         "Run assignmentwriter COMMAND --help for details.",
     )
     _output_options(parser)
@@ -429,7 +466,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     try:
-        options = vars(args).copy()
+        options = {
+            k: v for k, v in vars(args).items() if k not in AdditionalPenConfig.__dataclass_fields__
+        }
+        options["pen_config"] = _pen_config(args)
         target = Path(options.pop("save"))
         force_pdf = options.pop("pdf")
         options.pop("searchable")

@@ -13,8 +13,9 @@ from ._academic import DISPLAY, Illustration, illustrations
 from ._figures import diagram, formula
 from ._flow import take_page
 from ._markup import Block, StyledSpan, TextStyle, _apply_auto_symbols, parse_input
-from ._motion import Movement, fatigue_at, pen_line, texture
+from ._motion import Movement, fatigue_at, pen_line
 from ._ruled import THEMES, Glyph, RuledEngine, generate_ruled_paper
+from .pens.adapters import Capture, bind_pens
 
 # Keep command text out of the Markdown parser. A currency amount alone is text.
 _SPECIAL = re.compile(
@@ -84,6 +85,7 @@ def _parse_blocks(engine, text, fmt, title):
     engine.figures = {}
     engine.source = {}
     engine.motion = Movement()
+    engine.fatigue = engine.opts.starting_fatigue
     engine.spacing_rng = np.random.default_rng(engine.opts.seed)
 
     def register(raw, figure, is_display):
@@ -124,6 +126,7 @@ def _parse_blocks(engine, text, fmt, title):
     if title:
         blocks.insert(0, Block("h1", [StyledSpan(title)]))
     engine.check_blocks(blocks)
+    bind_pens(engine, blocks)
     return blocks, display
 
 
@@ -403,6 +406,7 @@ def generated_pages(engine, text, title, theme, fmt, *, essay=False, date=None):
         engine.text_lines = []
         engine.motion.page(rng)
         ink = Image.new("RGBA", (width * supersample, height * supersample))
+        Capture(options, number).attach(ink)
         highlights = Image.new("RGBA", ink.size)
         if not number and date:
             date_width = engine._measure_word(date)
@@ -412,8 +416,11 @@ def generated_pages(engine, text, title, theme, fmt, *, essay=False, date=None):
                 ImageDraw.Draw(ink), None, date, date_x, 108, body, colors[-1], TextStyle(), rng
             )
         row_index = 0
+        previous_fatigue = engine.fatigue
         for row in chunk:
-            engine.fatigue = fatigue_at(options, row_index, capacity)
+            engine.fatigue = fatigue_at(
+                options, row_index, capacity, previous_fatigue=previous_fatigue
+            )
             if row.kind != "blank":
                 draw_line(
                     engine,
@@ -441,7 +448,6 @@ def generated_pages(engine, text, title, theme, fmt, *, essay=False, date=None):
                 rng,
                 scale_mult=0.88,
             )
-        texture(ink, options.pen, rng)
         tilt = float(rng.uniform(-0.22, 0.22)) if options.enable_tilt else 0.0
         image, previous = engine._composite_page(
             paper, ink, highlights, previous, tilt, paper.getpixel((0, 0))

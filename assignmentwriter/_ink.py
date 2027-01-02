@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 from ._figures import formula
 from ._markup import TextStyle
 from ._motion import freehand, pen_line
+from .pens.adapters import Capture, transparent
 
 BLUE = (28, 57, 124)
 RED = (170, 48, 64)
@@ -21,15 +22,36 @@ WIDTH = 1120
 class Pen:
     """A handwriting engine and its measurements, shared across a drawing."""
 
-    def __init__(self, style="neat", seed=42):
-        """Select the handwriting style and seed the variations used for its strokes."""
+    def __init__(
+        self,
+        style="neat",
+        seed=42,
+        *,
+        pen=None,
+        stroke_width=None,
+        pen_config=None,
+        paper_surface=None,
+    ):
+        """Select a hand, pen and stroke width for the drawing.
+
+        The seed controls variation. pen_config supplies extra nib settings and
+        paper_surface accepts "notebook" (default), "smooth", "absorbent",
+        "toothy" or "photo".
+        """
         from . import STYLES
 
         if style not in STYLES:
             raise ValueError(f"Unknown style {style!r}")
         self.style, self.seed = style, seed
         engine = STYLES[style].HandwritingEngine(
-            x_height=16, stroke_width=2.12, seed=seed, supersample=2
+            x_height=16,
+            stroke_width=2.12 if stroke_width is None else stroke_width,
+            width_is_explicit=stroke_width is not None,
+            seed=seed,
+            supersample=2,
+            pen=pen,
+            pen_config=pen_config,
+            paper_surface=paper_surface,
         )
         self.engine = engine._page_engine() if style == "essay" else engine
         self.rng = np.random.default_rng(seed)
@@ -80,11 +102,15 @@ class Canvas:
         if min(self.w, self.h) < 1 or self.w * self.h > 6_000_000:
             raise ValueError("Invalid or oversized block. Split the content.")
         self.img = Image.new("RGBA", (self.w * 2, self.h * 2))
+        Capture(pen.engine.opts).attach(self.img)
         self.draw = ImageDraw.Draw(self.img)
 
     def finish(self):
         """Return the finished RGBA image at the requested output resolution."""
-        return self.img.resize((self.w, self.h), Image.Resampling.LANCZOS)
+        bg = self.img.resize((self.w, self.h), Image.Resampling.LANCZOS)
+        marks = self.img._aw_capture.render(self.pen.engine.pen_settings, bg)
+        bg.alpha_composite(transparent(marks))
+        return bg
 
     def line(self, *points, color=BLUE, weight=2.15):
         """Draw a stroke through points using the specified color and line weight."""

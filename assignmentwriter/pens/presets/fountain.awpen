@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "correspondence",
+  "model": "fountain",
+  "name": "Correspondence",
+  "width_scale": 1.08,
+  "tip": {
+    "shape": "ellipse",
+    "angle_deg": 35,
+    "aspect_ratio": 2.45,
+    "flex": 0.28
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 1.8,
+    "dwell_gain": 0.18
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 12,
+    "release_ms": 26,
+    "downstroke": 0.19
+  }
+}

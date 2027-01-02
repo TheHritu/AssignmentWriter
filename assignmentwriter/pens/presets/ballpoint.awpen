@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "field-notes",
+  "model": "ballpoint",
+  "name": "Field Notes",
+  "width_scale": 0.9,
+  "tip": {
+    "shape": "disc",
+    "angle_deg": 0,
+    "aspect_ratio": 1,
+    "worn": 0
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 1.4,
+    "dwell_gain": 0.016
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 8,
+    "release_ms": 14,
+    "downstroke": 0.15
+  }
+}

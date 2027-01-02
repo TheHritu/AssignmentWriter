@@ -25,7 +25,7 @@ python -m pip install .
 python -m assignmentwriter list
 ```
 
-Check that `assignmentwriter --version` prints `assignmentwriter 3.1.0`. Run `python -m assignmentwriter` in place of `assignmentwriter` if the executable is missing from your PATH.
+Check that `assignmentwriter --version` prints `assignmentwriter 3.5.0`. Run `python -m assignmentwriter` in place of `assignmentwriter` if the executable is missing from your PATH.
 
 </details>
 
@@ -126,6 +126,8 @@ For [tables](formatting.md#tables) and [diagrams](formatting.md#diagrams), check
 
 ### Answer lines and boxes
 
+Save your own worksheet photo as `worksheet.jpg` beside the script, or pass its path to `inspect_page()`.
+
 The detector looks for rectangles, empty cells in ruled tables and solid, dashed or dotted answer lines. It numbers adjacent blanks from left to right, starting at 1. It skips printed cells when it can identify the column dividers. For uneven rows or a different reading order, use `answer_boxes`.
 
 ```python
@@ -205,9 +207,14 @@ The default is to replace existing output files. Use `--no-overwrite` for schedu
 Use a blank ruled page in even light. The detector looks for the outer edges of a bright page against a darker background and corrects perspective when the edges are clear. It then fits a curve to each detected rule. A page that already fills the frame can stay uncropped. Use `--no-crop` to preserve the surrounding desk or binding.
 
 ```bash
-assignmentwriter preview -i notebook.jpg --start-row 2 --save-layout paper.json -o guides.png
-assignmentwriter notebook -i notebook.jpg --layout paper.json -f examples/notes.md -o notes.pdf
-assignmentwriter notebook -i left.jpg -i right.jpg -f examples/notes.md -o alternating.pdf
+assignmentwriter preview -i examples/notebook.png --start-row 2 --save-layout paper.json -o guides.png
+assignmentwriter notebook -i examples/notebook.png --layout paper.json -f examples/notes.md -o notes.pdf
+assignmentwriter notebook -i examples/notebooks/spiral.jpg -i examples/notebooks/red-margin.jpg -f examples/notes.md -o alternating.pdf
+```
+
+For an open notebook, save a photo of both pages as `open.jpg`. Adjust `--split-at` to the position of the fold in your photo.
+
+```bash
 assignmentwriter preview -i open.jpg --spread --split-at 0.49 --save-layout book.json -o halves.png
 assignmentwriter notebook -i open.jpg --layout book.json -f examples/notes.md -o both-sides.pdf
 ```
@@ -227,10 +234,10 @@ A layout stores the controls you set. Each render detects the remaining guides o
 
 The corner coordinates refer to the camera image. Margins, bend and ruling apply to each corrected half. The same layout applies to every `-i` input. The writer wraps for the narrowest usable page and cycles through the photos in order until the text runs out. It does not generate empty pages for unused photos. To use several pictures in Python, pass a list of paths to `render_notebook` or `iter_notebook_pages`.
 
-If automatic guides miss pale lines, try the manual controls together.
+If automatic guides miss pale lines, set the first line and spacing by hand. On the [sample sheet](../examples/notebook.png), the first line is 60 pixels from the top and the lines are 26 pixels apart. Divide both measurements by the image height (590 pixels).
 
 ```bash
-assignmentwriter preview -i notebook.jpg --first-line 0.12 --row-gap 0.038 --start-row 0 --left 0.15 --right 0.92 --save-layout manual.json -o check.png
+assignmentwriter preview -i examples/notebook.png --first-line 0.1017 --row-gap 0.04407 --start-row 0 --left 0.15 --right 0.92 --save-layout manual.json -o check.png
 ```
 
 ### Notebook plugins
@@ -248,7 +255,7 @@ Use `assignmentwriter list` to see the available plugins. For per-command detail
 
 The letter shapes change with the entry stroke and surrounding letters. The renderer can lift between stems, vary a double crossbar or open a bowl. It leaves space between `r` and `n` and between `c` and `l`. The essay hand fits tall strokes and descending loops to the line spacing.
 
-Choose `--pen ballpoint` for the default texture, `gel` for fuller coverage, `pencil` for grain or `fountain` for directional strokes. Select ink separately, for example `--pen pencil --ink graphite`. Pressure, baseline movement, pace and slant carry across nearby words. The renderer changes the ending of a stroke according to its neighbours.
+Choose a writing instrument with `pen` in Python or `--pen` in the CLI. Use `ink` to set its colour, for example `pen="pencil", ink="graphite"`. Pressure, baseline movement, pace and slant carry across nearby words.
 
 `--speed careful`, `normal` and `rushed` change the writing rhythm and natural spacing. `--fatigue` runs from 0 to 1 and controls gradual changes down a page. Its default is 0.35. Set `--seed` for a repeatable render using the same options, source and library versions. The default seed is 42 on generated paper and 77 on a photograph. Mark intentional corrections with `~~old~~ new`. The program never invents mistakes in the source.
 
@@ -256,6 +263,102 @@ Choose `--pen ballpoint` for the default texture, `gel` for fuller coverage, `pe
 assignmentwriter -s neat --pen gel --speed careful --fatigue 0.2 -f examples/notes.md -o revision.pdf
 assignmentwriter -s letter --pen pencil --ink graphite --speed rushed "A quick note" -o pencil.png
 ```
+
+### Advanced pen simulation
+
+Choose a pen with `pen="ballpoint"`. For more control, create an `AdditionalPenConfig` and pass it as `pen_config`. You can reuse it on generated pages and notebook photos. Keep `paper_surface`, `stroke_width` and the ink colours on the page itself.
+
+Use [inline pens](formatting.md#inline-pens) to change the nib or pressure for a single phrase.
+
+```python
+from assignmentwriter import AdditionalPenConfig
+from assignmentwriter.plugins import render_notebook
+
+notes = """# Before the night walk
+Meet by the old bridge at [pen=marker]==6 pm==[/pen].
+- [x] Pack the [pen=fountain nib_angle_deg=30]__spare battery__[/pen]
+- [ ] Bring a torch and a pencil"""
+
+settings = AdditionalPenConfig(ink_flow=0.95, pressure_gain=1.1)
+page = render_notebook(
+    "examples/notebooks/spiral.jpg", notes,
+    style="quill", pen="ballpoint", ink="blue", heading_color="red",
+    pen_config=settings, paper_surface="photo",
+    fatigue=0.6, fatigue_rate=2, seed=19,
+)
+page.save("walk.png")
+```
+
+Replace the photo path with your own ruled page. For generated paper, pass the same pen settings to `AssignmentConfigOptions`. On a [partly written page or worksheet](#partly-written-pages-and-worksheets), `write()` and `fill()` accept the pen settings for the whole job. Their plain-text fields do not parse inline tags.
+
+![One line written six ways with the neat hand](assets/advanced-pens.png)
+
+The default is `pen="ballpoint"`. Select a different pen by name, or omit the name when using a saved profile. All seven handwriting styles use the same six pens.
+
+**Ink colour stays with the page.** The style and paper supply the defaults. Use `ink`, `heading_color` and `accent_color` as usual, or `[color=red]...[/color]` for a single correction. Pen pressure and flow affect darkness.
+
+| Setting | What to try |
+| --- | --- |
+| `pen` | `"ballpoint"` for fine lines, `"gel"` for solid ink, `"fountain"` for directional strokes, `"pencil"` for grain, `"marker"` for a broad chisel or `"brush"` for flexible strokes. |
+| `paper_surface` | `"notebook"` is the default. Try `"smooth"` for crisp edges, `"absorbent"` for more spread, `"toothy"` for visible grain or `"photo"` to sample fine texture from the page. This leaves the ruling and layout alone. |
+
+The seven fields of `AdditionalPenConfig` are optional. Each defaults to `None` so the renderer can use the pen profile or page defaults.
+
+| Field | What to try |
+| --- | --- |
+| `pen_profile` | Use a [saved nib](#reuse-a-nib), JSON bytes or a `Profile` object. Omit `pen` to use the profile's model. |
+| `ink_flow`, `pressure_gain` | Both accept 0 to 3. Start near 1. Lower flow for lighter ink or raise pressure for heavier strokes. |
+| `nib_angle_deg` | Rotate a directional tip clockwise, from −360 to 360 degrees. Round tips look the same at any angle. |
+| `motion_speed` | Travel speed in lowercase x-heights per second, from 0.05 to 200. Defaults to 5.5 for careful writing, 8 for normal and 11 for rushed. Use `speed` to change the hand's rhythm and spacing. |
+| `pen_seed` | Vary pen marks independently of the hand. Defaults to `seed`. Use a non-negative integer. |
+| `pen_quality` | Use `"balanced"` for everyday writing, `"draft"` for a softer preview or `"fine"` for thin strokes. Fine takes more time and memory. |
+
+Keep the same text, style and seed to compare advanced pens without moving the letters. A broad nib can still touch nearby lines. Check the margins with `Assignment.preflight()` or `check_notebook()` before rendering a long document. Each page starts with a fresh pen, even when [hand fatigue](#word-spacing-and-fatigue) continues.
+
+### Formatted pen examples
+
+The [example script](../examples/advanced_pens.py) uses the notebook photos in the repository. Download or clone the project, keep the full `examples/` folder together and run these commands from the project root.
+
+```bash
+python -m pip install .
+python -m examples.advanced_pens
+```
+
+The script saves six WebP images and a searchable `advanced-pens.pdf` in `pages/advanced-pens/`. It uses the sample sheets linked below. The [gallery](../README.md#pen-examples) and its [six-page PDF](assets/advanced-pens.pdf) show the same pens on different notebook photos.
+
+Each page starts with the pen name as a centred Markdown heading, such as `# **Fountain Pen**`. The heading and notes share the same pen and handwriting style. Set `heading_color` and `ink` separately to change the palette.
+
+| Gallery page | Pen | Style | Heading colour | Body ink | Script input |
+| --- | --- | --- | --- | --- | --- |
+| [Storm distance](assets/pen-fountain.webp) | Fountain Pen | `neat` | `#BB174A` | `#681633` | [Red margin](../examples/notebooks/red-margin.jpg) |
+| [Night walk](assets/pen-ballpoint.webp) | Ballpoint Pen | `quill` | `#174EF0` | `blue` | [Spiral](../examples/notebooks/spiral.jpg) |
+| [Shadow measurements](assets/pen-pencil.webp) | Pencil | `scholar` | `#3C354C` | `graphite` | [Wire binding](../examples/notebooks/wire.jpg) |
+| [Water cycle](assets/pen-marker.webp) | Marker | `letter` | `#008354` | `#075C57` | [Curved page](../examples/notebooks/fold.jpg) |
+| [Bicycle speeds](assets/pen-gel.webp) | Gel Pen | `neat` | `#8B24C6` | `#482073` | [Dated page](../examples/notebooks/v-blank-notebook.jpg) |
+| [Postcard](assets/pen-brush.webp) | Brush Pen | `cursive` | `#DE5213` | `#89300F` | [Ruled paper](../examples/notebook.png) |
+
+Use `==text==` to highlight a phrase without changing the pen. For a deliberate pen change, see [inline pens](formatting.md#inline-pens).
+
+### Reuse a nib
+
+For a custom nib, set `pen_profile` in `AdditionalPenConfig` and let the profile choose the pen. The [example file](../examples/fine-nib.awpen) stores physical settings only. A legacy `ink` field is ignored. Explicit `stroke_width`, `nib_angle_deg`, `ink_flow` and `pressure_gain` take precedence over profile values.
+
+```python
+from assignmentwriter import AdditionalPenConfig, Assignment, AssignmentConfigOptions
+
+nib = AdditionalPenConfig(
+    pen_profile="examples/fine-nib.awpen",
+    nib_angle_deg=30,
+    pressure_gain=0.95,
+)
+config = AssignmentConfigOptions(
+    text="Take a second reading after five minutes.",
+    style="quill", ink="navy", pen_config=nib,
+)
+Assignment(config).create().save("reading.png")
+```
+
+To compare the built-in pens from the command line, run `assignmentwriter pens compare --style neat --compact --save pens.png`. Use `assignmentwriter pens --help` for the other commands.
 
 ### Word spacing and fatigue
 
@@ -268,7 +371,8 @@ from assignmentwriter.plugins import render_notebook
 hand = dict(
     style="neat", seed=42,
     min_spacing=0.8, max_spacing=1.4, randomize_space=True,
-    starting_fatigue=0.1, fatigue_rate=1.5,
+    starting_fatigue=0.5, fatigue=0.5, fatigue_rate=30,
+    max_fatigue=10, continuous_fatigue=True,
 )
 notes = "The first leaves appear.\nMeasure the plant again tomorrow."
 pages = Assignment(AssignmentConfigOptions(text=notes, **hand)).create()
@@ -282,13 +386,15 @@ photo = render_notebook("examples/notebooks/spiral.jpg", notes, **hand)
 
 Both bounds default to `None`, so `randomize_space=True` on its own keeps the style's usual spacing.
 
-**Fatigue** starts at `starting_fatigue` on each page, then increases with the fraction of rows used. The default starting level is `0`. The existing `fatigue` setting controls the amount of change over a page, with `0.35` as the default. Both levels accept values from `0` to `1`.
+**Fatigue** starts at `starting_fatigue` (default `0`) and increases with the fraction of rows used. In the two-page notebook example, fatigue starts at `0.5` and reaches `10` about two thirds of the way down [page 1](assets/max-fatigue.png). It stays at `10` throughout [page 2](assets/continuous-fatigue.pdf).
 
-`fatigue_rate` multiplies that change. Use `1` for the original pace, `0.5` for half speed, `2` for twice the speed or `0` to hold the starting level constant. The rate must be non-negative. The resulting fatigue never exceeds `1`.
+- **Rate of change** — `fatigue` ranges from `0` to `1` and defaults to `0.35`. The non-negative multiplier `fatigue_rate` defaults to `1`. Set it to `2` for twice the usual change or `0` to hold the starting level constant.
+- **Ceiling** — `max_fatigue` defaults to `1`. Choose any finite, non-negative value at least as high as `starting_fatigue`. For example, `0.75` lowers the ceiling and `10` raises it. Raising the ceiling alone leaves the rate unchanged. Above `1`, pen pressure and movement change more gradually to keep the strokes legible.
+- **Page breaks** — By default, each page starts at `starting_fatigue`. With `continuous_fatigue=True`, the first row of the next page picks up at the previous page's final level. Fatigue can keep growing until it reaches the ceiling. A new document always starts fresh.
 
 ## Style gallery
 
-Compare the same sentence in all seven styles. Select a style to open its searchable ten-page PDF.
+Compare the same sentence in all seven styles. Select a style to open its searchable ten-page PDF, or [see how the same sentence varies across a single page](assets/repetition-test.png).
 
 | Style (10-page PDF)                                   | Handwriting                           | Default paper | Sample                                               |
 | ----------------------------------------------------- | ------------------------------------- | ------------- | ---------------------------------------------------- |
@@ -323,7 +429,7 @@ Follow the [photo tutorial](#write-on-your-own-notebook) for automatic line dete
 ```python
 from assignmentwriter import write_on_photo
 
-write_on_photo("spiral.jpg", "A note for tomorrow.", "reminder.png", start_row=1)
+write_on_photo("examples/notebooks/spiral.jpg", "A note for tomorrow.", "reminder.png", start_row=1)
 ```
 
 `write_on_photo` returns the saved path and warns if the text overflows. Use `render_notebook` when you need every page. Both accept `x_height_ratio` for letter height relative to the detected row spacing and `stroke_width` for pen thickness.
@@ -374,6 +480,8 @@ Search uses the typeset text and the original equation and diagram commands. Sel
 | `min_spacing`, `max_spacing`                             | `--min-spacing`, `--max-spacing`                                | Fixed word gap or bounds in x-heights                                    |
 | `randomize_space=True`                                  | `--randomize-space`                                             | Vary the gap between words within the chosen range                       |
 | `starting_fatigue`, `fatigue_rate`                       | `--starting-fatigue`, `--fatigue-rate`                          | Initial fatigue and rate of change on each page                          |
+| `max_fatigue`                                           | `--max-fatigue`                                                 | Upper limit for fatigue, default `1`                                      |
+| `continuous_fatigue=True`                               | `--continuous-fatigue`                                          | Carry the ending fatigue level across page breaks                        |
 | `seed`                                                  | `--seed`                                                        | Repeatable variation, default `42` on generated paper and `77` on photos |
 | `x_height`, `line_spacing`, `stroke_width`, `slant_deg` | `--x-height`, `--line-spacing`, `--stroke-width`, `--slant-deg` | Letter size, row spacing, pen width and slant                            |
 

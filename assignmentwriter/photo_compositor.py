@@ -8,20 +8,22 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 from . import engine_essay as he_essay
 from ._layout import draw_line, essay_engine, plan, take_page
-from ._motion import fatigue_at, texture
+from ._motion import fatigue_at
 from ._ruled import RenderOptions
 from .notebook import layout_for, prepare, sources
+from .pens.adapters import Capture, risk
+from .pens.highlighter import tint
+from .pens.profiles import AdditionalPenConfig
 
 RGB = Tuple[int, int, int]
 
 
 def _enhance_photo(rgb: np.ndarray) -> np.ndarray:
-    # Lift the midtones without washing out the printed ruling.
-    """Return the rgb photo with adjusted contrast and lighting."""
+    """Lift the midtones without washing out the printed ruling."""
     pixels = rgb.astype(np.float32) / 255.0
     contrasted = np.clip(0.5 + (pixels - 0.5) * 1.07, 0.0, 1.0)
     return np.clip(np.power(contrasted, 0.96) * 255.0, 0, 255).astype(np.uint8)
@@ -481,61 +483,9 @@ def _warp_strip_to_curve(strip: Image.Image, dy_per_col: np.ndarray) -> Image.Im
     v1 = band[r1c, col_idx] * valid1[:, :, None]
     warped_band = v0 * (1.0 - frac) + v1 * frac
 
-    strip.paste(Image.fromarray(np.clip(warped_band, 0, 255).astype(np.uint8)), (0, y0))
+    pixels = np.clip(warped_band, 0, 255).astype(np.uint8)
+    strip.paste(Image.frombytes(strip.mode, (W, Bh), pixels.tobytes()), (0, y0))
     return strip
-
-
-def _composite_ink_on_photo(
-    photo_rgb: np.ndarray,
-    ink_rgba: np.ndarray,
-    hl_rgba: Optional[np.ndarray],
-    rng: np.random.Generator,
-    sheet=None,
-) -> np.ndarray:
-    """Return photo_rgb with the ink_rgba and hl_rgba layers blended into the paper.
-
-    Use sheet for local focus and ink density when available, and rng for grain.
-    """
-    H, W, _ = photo_rgb.shape
-    paper = photo_rgb.astype(np.float32)
-
-    if hl_rgba is not None and np.any(hl_rgba[:, :, 3] > 0):
-        ha = (hl_rgba[:, :, 3:4].astype(np.float32) / 255.0) * 0.62
-        hc = hl_rgba[:, :, :3].astype(np.float32) / 255.0
-        paper = paper * (1.0 - ha) + (paper * hc) * ha
-
-    gray = 0.299 * paper[:, :, 0] + 0.587 * paper[:, :, 1] + 0.114 * paper[:, :, 2]
-    blur_bg = np.array(
-        Image.fromarray(gray.astype(np.uint8)).filter(ImageFilter.GaussianBlur(radius=3.0)),
-        dtype=np.float32,
-    )
-    paper_hf = np.clip((gray - blur_bg) / 24.0, -1.0, 1.0)
-
-    del gray, blur_bg
-    # Premultiply before filtering so translucent edges retain the pen colour.
-    ink_pil = Image.fromarray(ink_rgba).convert("RGBa")
-    # Blur the full layers once so neighbouring strips share the same edges.
-    bleed_layer = ink_pil.filter(ImageFilter.GaussianBlur(radius=1.15))
-    sharp_layer = ink_pil.filter(ImageFilter.GaussianBlur(radius=0.25))
-    result = np.empty_like(photo_rgb)
-    for y in range(0, H, 128):
-        rows = slice(y, min(H, y + 128))
-        box = (0, rows.start, W, rows.stop)
-        bleed = np.asarray(bleed_layer.crop(box), dtype=np.float32)
-        sharp = np.asarray(sharp_layer.crop(box), dtype=np.float32)
-        blur = sheet.blend_map(0, y, rows.stop) if sheet else 0.4
-        density = sheet.blend_map(1, y, rows.stop) if sheet else 0.94
-        sharp = sharp * (1 - 0.44 * blur) + bleed * (0.44 * blur)
-        bleed_absorption = (bleed[:, :, 3:4] - bleed[:, :, :3]) / 255.0
-        out = paper[rows] * (1.0 - (0.045 + 0.13 * blur) * bleed_absorption)
-        fiber_mod = np.clip(1.0 - 0.08 * paper_hf[rows, :, None], 0.84, 1.08)
-        coverage = np.minimum(1.0, fiber_mod * density)
-        out *= 1.0 - coverage * (sharp[:, :, 3:4] - sharp[:, :, :3]) / 255.0
-        ia = sharp[:, :, 3:4] / 255.0 * coverage
-        ink_mask = np.clip(ia[:, :, 0] * 1.4, 0.0, 1.0)
-        iso = rng.normal(0.0, 1.8, size=ink_mask.shape).astype(np.float32) * ink_mask
-        result[rows] = np.clip(out + iso[:, :, None], 0, 255).astype(np.uint8)
-    return result
 
 
 def _row_capacity(curves: List[np.ndarray], start_row: int) -> int:
@@ -557,7 +507,7 @@ def _save_first_page(pages, out_path, *, overwrite=True):
     return destination
 
 
-def _draw_sheet(sheet, rows, engine, colors, rng):
+def _draw_sheet(sheet, rows, engine, colors, rng, page_number=0):
     """Return sheet with rows drawn using engine, the supplied colors and rng."""
     height, width = sheet.pixels.shape[:2]
     ink = Image.new("RGBA", (width, height))
@@ -566,12 +516,16 @@ def _draw_sheet(sheet, rows, engine, colors, rng):
     opts = engine.opts
     supersample = opts.supersample
     index = sheet.start
+    capture = Capture(opts, page_number)
     engine.motion.page(rng)
     engine.text_lines = []
+    previous_fatigue = engine.fatigue
     for row in rows:
         baseline_index = index + row.above
         opts.top_margin = float(_eval_poly(sheet.curves[sheet.start], width * 0.5))
-        engine.fatigue = fatigue_at(opts, index - sheet.start, sheet.capacity)
+        engine.fatigue = fatigue_at(
+            opts, index - sheet.start, sheet.capacity, previous_fatigue=previous_fatigue
+        )
         index += row.count
         if row.kind == "blank":
             continue
@@ -592,6 +546,7 @@ def _draw_sheet(sheet, rows, engine, colors, rng):
         highlight_layer = Image.new("RGBA", size)
         opts.left_margin = left
         opts.right_margin = width - end
+        capture.attach(ink_layer, y0, dy)
         before = len(engine.text_lines)
         draw_line(engine, row, ink_layer, highlight_layer, left, end, baseline - y0, colors, rng)
         if len(engine.text_lines) > before:
@@ -607,14 +562,65 @@ def _draw_sheet(sheet, rows, engine, colors, rng):
             if band.getbbox() is None:
                 continue
             band = band.resize((width, y1 - y0), Image.Resampling.LANCZOS)
-            warped = _warp_strip_to_curve(band, dy)
+            if dest is marker:
+                # Interpolate premultiplied dye to avoid dark fringes on curved rules.
+                warped = _warp_strip_to_curve(band.convert("RGBa"), dy).convert("RGBA")
+            else:
+                warped = _warp_strip_to_curve(band, dy)
             dest.alpha_composite(warped, (0, y0))
-    texture(ink, opts.pen, rng)
-    page = Image.fromarray(
-        _composite_ink_on_photo(sheet.pixels, np.asarray(ink), np.asarray(marker), rng, sheet)
-    )
+    base = Image.fromarray(sheet.pixels).convert("RGBA")
+    tint(base, marker)
+    base.alpha_composite(ink)
+    base = base.convert("RGB")
+    page = capture.render(engine.pen_settings, base).image(base)
     page.info["assignmentwriter_lines"] = engine.text_lines
     return page
+
+
+def _measure_sheets(paths, read, height_ratio, preflight):
+    """Return the first sheet, row capacities and the narrowest width in x-heights."""
+    first = read(paths[0])
+    if preflight is not None:
+        preflight.add_sheet(first)
+    capacities = [first.capacity]
+    width = first.width / (first.gap * height_ratio)
+    for path in paths[1:]:
+        sheet = read(path)
+        width = min(width, sheet.width / (sheet.gap * height_ratio))
+        if preflight is not None:
+            preflight.add_sheet(sheet)
+        capacities.append(sheet.capacity)
+        # Keep only the first photo while measuring the rest of the notebook.
+        del sheet
+    return first, capacities, width
+
+
+def _notebook_engine(module, options, slant_deg, word_spacing, letter_spacing):
+    """Apply explicit spacing and slant while preserving each hand's defaults."""
+    for key, value in (
+        ("slant_deg", slant_deg),
+        ("word_spacing", word_spacing),
+        ("letter_spacing", letter_spacing),
+    ):
+        if value is not None:
+            options[key] = value
+    if module is he_essay:
+        return essay_engine(RenderOptions(**options))
+    return module.HandwritingEngine(module.RenderOptions(**options))
+
+
+def _report_layout(preflight, engine, sheet, rows, capacities, text):
+    """Record pen clearance and page breaks without allocating drawing layers."""
+    from ._flow import report
+
+    engine.opts.line_spacing = sheet.gap
+    left = sheet.left(sheet.start)
+    right = sheet.pixels.shape[1] - sheet.end(sheet.start)
+    preflight.issues.extend(risk(engine, min(left, right)))
+    if text:
+        pages, issues = report(rows, capacities)
+        preflight.pages.extend(pages)
+        preflight.issues.extend(issues)
 
 
 def iter_engine_pages(
@@ -636,7 +642,7 @@ def iter_engine_pages(
     start_row=None,
     enhance=True,
     layout=None,
-    pen="ballpoint",
+    pen=None,
     speed="normal",
     fatigue=0.35,
     min_spacing=None,
@@ -644,8 +650,13 @@ def iter_engine_pages(
     randomize_space=False,
     starting_fatigue=0.0,
     fatigue_rate=1.0,
+    max_fatigue=1.0,
+    continuous_fatigue=False,
     margin_pad_1x=None,
     preflight=None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
+    width_is_explicit=None,
 ):
     """Yield notebook images with text wrapped to the narrowest supplied sheet.
 
@@ -667,16 +678,23 @@ def iter_engine_pages(
         start_row: First writable row, counted from zero.
         enhance: Adjust the photo contrast before writing.
         layout: NotebookLayout or the path to its JSON representation.
-        pen: Pen texture and pressure profile.
+        pen: Pen name. Defaults to ballpoint or the model in the supplied profile.
         speed: Writing pace, which affects spacing and movement.
         fatigue: How much the hand varies down the page, from 0 to 1.
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
         margin_pad_1x: Left padding in original pixels. By default it follows row spacing.
         preflight: If given, populate this report and yield no images.
+        pen_config: Optional AdditionalPenConfig for a profile, nib, pressure and motion.
+        paper_surface: Use "notebook" (default) for ordinary paper, "smooth" for crisp
+            edges, "absorbent" for more spread, "toothy" for grain or "photo" to
+            sample the page texture. This leaves the page layout unchanged.
+        width_is_explicit: Whether stroke_width overrides the profile width multiplier.
     """
     layout = layout_for(layout, start_row)
     paths = sources(photo_path, layout)
@@ -689,26 +707,12 @@ def iter_engine_pages(
             *pair, layout, enhance=enhance, scale_2x=scale_2x, margin_pad_1x=margin_pad_1x
         )
 
-    # Keep only one full photograph in memory, even for a long list of files.
-    sheet = read(paths[0])
-    if preflight is not None:
-        preflight.add_sheet(sheet)
-    capacities = [sheet.capacity]
-    width = sheet.width / (sheet.gap * x_height_ratio)
-    for path in paths[1:]:
-        other = read(path)
-        width = min(width, other.width / (other.gap * x_height_ratio))
-        if preflight is not None:
-            preflight.add_sheet(other)
-        capacities.append(other.capacity)
-        del other
-
-    essay = eng_mod is he_essay
+    sheet, capacities, width = _measure_sheets(paths, read, x_height_ratio, preflight)
     options = dict(
         x_height=sheet.gap * x_height_ratio,
         supersample=2,
         seed=seed,
-        enable_auto_symbols=not essay,
+        enable_auto_symbols=eng_mod is not he_essay,
         enable_page_numbers=False,
         enable_tilt=False,
         enable_drift=True,
@@ -720,30 +724,21 @@ def iter_engine_pages(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
+        stroke_width=stroke_width,
+        width_is_explicit=width_is_explicit,
     )
-    for key, value in (
-        ("slant_deg", slant_deg),
-        ("word_spacing", word_spacing),
-        ("letter_spacing", letter_spacing),
-    ):
-        if value is not None:
-            options[key] = value
-    if essay:
-        engine = essay_engine(RenderOptions(**options))
-    else:
-        engine = eng_mod.HandwritingEngine(eng_mod.RenderOptions(**options))
-    opts = engine.opts
-    if preflight is not None and not text:
-        return
-    colors = (ink_rgb, heading_rgb or ink_rgb, accent_rgb or ink_rgb, (253, 244, 152))
-    rows = plan(engine, text, "markdown", None, width, 1 / x_height_ratio)
+    engine = _notebook_engine(eng_mod, options, slant_deg, word_spacing, letter_spacing)
+    rows = plan(engine, text, "markdown", None, width, 1 / x_height_ratio) if text else []
     if preflight is not None:
-        from ._flow import report
-
-        pages, issues = report(rows, capacities)
-        preflight.pages.extend(pages)
-        preflight.issues.extend(issues)
+        _report_layout(preflight, engine, sheet, rows, capacities, text)
         return
+
+    colors = (ink_rgb, heading_rgb or ink_rgb, accent_rgb or ink_rgb, (253, 244, 152))
+    opts = engine.opts
     rng = np.random.default_rng(seed)
     offset = number = 0
     while offset < len(rows):
@@ -753,7 +748,6 @@ def iter_engine_pages(
         opts.page_height, opts.page_width = sheet.pixels.shape[:2]
         opts.line_spacing = sheet.gap
         opts.x_height = sheet.gap * x_height_ratio
-        opts.stroke_width = stroke_width
         chunk, offset = take_page(
             rows, offset, sheet.capacity, capacities[(number + 1) % len(paths)]
         )
@@ -764,7 +758,7 @@ def iter_engine_pages(
                 UserWarning,
                 stacklevel=3,
             )
-        yield _draw_sheet(sheet, chunk, engine, colors, rng)
+        yield _draw_sheet(sheet, chunk, engine, colors, rng, number)
         if single_page:
             return
         number += 1

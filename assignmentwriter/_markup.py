@@ -8,6 +8,8 @@ from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
 
+from .pens.profiles import MODELS, PenStyle
+
 RGB = Tuple[int, int, int]
 
 NAMED_COLORS: Dict[str, RGB] = {
@@ -134,6 +136,7 @@ class TextStyle:
     size_px: Optional[float] = None
     # A wrapped space can carry an exact width in x-heights.
     word_gap: Optional[float] = None
+    pen: Optional[PenStyle] = None
 
 
 def _sized(style: TextStyle, value: str) -> TextStyle:
@@ -168,10 +171,57 @@ class Block:
     prefix: str = ""  # e.g. "1." for ordered lists
 
 
+_PEN_TAG = re.compile(r"\[pen(?:=|\s+\w+=)[^\]\n]*\]|\[/pen\]", re.I)
 _MD_INLINE_RE = re.compile(
-    r"(\*\*.*?\*\*|__.*?__|~~.*?~~|==.*?==|<u>.*?</u>|<sub>.*?</sub>|<sup>.*?</sup>|~[^~\n]+?~|\^[^\^\n]+?\^|\*[^*\n]+?\*|`[^`\n]+?`|\[color=[^\]]+\].*?\[/color\]|\[size=[^\]]*\].*?\[/size\])",
+    rf"({_PEN_TAG.pattern}|"
+    r"\*\*.*?\*\*|__.*?__|~~.*?~~|==.*?==|<u>.*?</u>|<sub>.*?</sub>|<sup>.*?</sup>|~[^~\n]+?~|\^[^\^\n]+?\^|\*[^*\n]+?\*|`[^`\n]+?`|\[color=[^\]]+\].*?\[/color\]|\[size=[^\]]*\].*?\[/size\])",
     re.DOTALL | re.IGNORECASE,
 )
+
+
+def _pen_end(text, start):
+    """Find the closing tag, allowing a nested pen to temporarily replace this one."""
+    depth = 1
+    for tag in _PEN_TAG.finditer(text, start):
+        depth += -1 if tag[0][1] == "/" else 1
+        if depth == 0:
+            return tag
+        if depth > 32:
+            raise ValueError("Too many nested pen tags.")
+    raise ValueError("Close each pen tag with [/pen] on the same line.")
+
+
+def _parse_pen(spec, parent):
+    """Read a built-in pen and numeric overrides without opening files from markup."""
+    parts = spec.split()
+    updates = {}
+    if parts[0].startswith("="):
+        model = parts.pop(0)[1:]
+        if model not in MODELS:
+            raise ValueError(f"Unknown pen {model!r}. Choose from {', '.join(MODELS)}.")
+        updates["model"] = model
+    for part in parts:
+        key, sep, raw = part.partition("=")
+        if not sep or key not in (
+            "stroke_width",
+            "ink_flow",
+            "pressure_gain",
+            "nib_angle_deg",
+            "motion_speed",
+        ):
+            raise ValueError(f"Unknown inline pen setting {part!r}.")
+        if key in updates:
+            raise ValueError(f"Set {key} only once per pen tag.")
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError(f"Use a number for {key}.") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"{key} must be finite.")
+        if key == "stroke_width" and not 0 < value <= 48:
+            raise ValueError("stroke_width must be in (0, 48] px.")
+        updates[key] = value
+    return replace(parent or PenStyle(), **updates)
 
 
 def _parse_markdown_inline(text: str, base_style: Optional[TextStyle] = None) -> List[StyledSpan]:
@@ -180,12 +230,20 @@ def _parse_markdown_inline(text: str, base_style: Optional[TextStyle] = None) ->
     spans: List[StyledSpan] = []
     pos = 0
 
-    for match in _MD_INLINE_RE.finditer(text):
+    while match := _MD_INLINE_RE.search(text, pos):
         if match.start() > pos:
             spans.append(StyledSpan(text[pos : match.start()], replace(style)))
         token = match.group(0)
         lower = token.lower()
 
+        if lower == "[/pen]":
+            raise ValueError("Unexpected [/pen]. Open a pen tag on the same line.")
+        if lower.startswith("[pen"):
+            close = _pen_end(text, match.end())
+            inner_style = replace(style, pen=_parse_pen(lower[4:-1], style.pen))
+            spans.extend(_parse_markdown_inline(text[match.end() : close.start()], inner_style))
+            pos = close.end()
+            continue
         if token.startswith("**") and token.endswith("**"):
             inner_style = replace(style, bold=True)
             spans.extend(_parse_markdown_inline(token[2:-2], inner_style))
@@ -511,7 +569,9 @@ def parse_input(text: str, fmt: str = "auto") -> List[Block]:
         re.search(r"<(html|body|div|p|h[1-6]|ul|ol|li|blockquote|br|hr)\b", text, re.I)
     )
     has_markdown = bool(
-        re.search(r"(^#{1,3}\s|\*\*|==|\[(?:color|size)=|~~|^\s*[-*]\s)", text, re.M)
+        re.search(
+            r"(^#{1,3}\s|\*\*|==|\[(?:color=|size=|pen[= ])|~~|^\s*[-*]\s)", text, re.M | re.I
+        )
     )
     if has_block_html:
         return parse_html(text)

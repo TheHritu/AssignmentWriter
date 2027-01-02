@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -29,16 +29,18 @@ from ._markup import (
     TextStyle,
 )
 from ._motion import (
-    PENS,
     RHYTHMS,
     SPEEDS,
     Movement,
+    Rhythm,
     bend_stem,
     contextual_shape,
     pen_line,
     validate_hand,
 )
 from ._validation import check_characters, validate_dimensions
+from .pens.highlighter import swipe, tint
+from .pens.profiles import AdditionalPenConfig
 
 Point = Tuple[float, float]
 Stroke = List[Point]
@@ -147,7 +149,11 @@ THEMES: Dict[str, dict] = {
 
 @dataclass
 class RenderOptions:
-    """Page geometry, ink and pen movement for the ruled handwriting styles."""
+    """Page geometry, ink and pen movement for the ruled handwriting styles.
+
+    Use pen_config for AdditionalPenConfig overrides. The paper_surface choices
+    are "notebook" (default), "smooth", "absorbent", "toothy" and "photo".
+    """
 
     page_width: int = 1650
     page_height: int = 2338
@@ -165,7 +171,7 @@ class RenderOptions:
     seed: int = 42
     pdf_dpi: float = 200.0
     speed: str = "normal"
-    pen: str = "ballpoint"
+    pen: Optional[str] = None
     fatigue: float = 0.35
     bottom_margin: float = 0.0
 
@@ -195,6 +201,11 @@ class RenderOptions:
     randomize_space: bool = False
     starting_fatigue: float = 0.0
     fatigue_rate: float = 1.0
+    max_fatigue: float = 1.0
+    continuous_fatigue: bool = False
+    pen_config: Optional[AdditionalPenConfig] = None
+    paper_surface: Optional[str] = None
+    width_is_explicit: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -479,6 +490,8 @@ def _draw_variable_width_stroke(
     *,
     freehand: bool = False,
     writing: bool = False,
+    role: str = "freehand",
+    owners=None,
 ) -> None:
     """Paint pts onto draw in color_rgb, varying base_alpha and base_width with rng.
 
@@ -486,6 +499,18 @@ def _draw_variable_width_stroke(
     stroke and writing enables the pressure profile for letters.
     """
     if len(pts) == 0:
+        return
+    capture = getattr(draw._image, "_aw_capture", None)
+    if capture is not None:
+        capture.emit(
+            pts,
+            color_rgb,
+            base_width,
+            base_alpha / 255,
+            role,
+            capture.opts.supersample,
+            owners=owners,
+        )
         return
     if is_dot and writing:
         # The pen moves a fraction of a nib as it touches and leaves the paper.
@@ -586,6 +611,248 @@ def _draw_variable_width_stroke(
         )
 
 
+class _LetterTransform(NamedTuple):
+    """Shared mapping for a letter's main strokes, dots and crossbars."""
+
+    scale_x: float
+    scale_y: float
+    slant: float
+    baseline_shift: float
+    proportions: Optional[Rhythm]
+    size: float
+
+
+class _WordMotion:
+    """Keep the slant, baseline and spacing of neighbouring letters in step."""
+
+    def __init__(self, engine, word, style, rng, start_x, scale_mult, stroke_mult, precise):
+        """Sample one word before placing any of its individual letters."""
+        opts = engine.opts
+        self.opts = opts
+        self.start_x = start_x
+        self.supersample = max(1, min(3, opts.supersample))
+        self.precise = precise
+        self.free_paper = engine.free_paper
+        self.drift = self.bounce = self.stride = 0.0
+        self.base_height = opts.x_height * scale_mult
+        self.rhythm = RHYTHMS.get(engine.hand, RHYTHMS["ruled"])
+        self.pace = 0.0 if precise else engine.pace
+        self.fatigue = 0.0 if precise else engine._fatigue_effect
+        stroke_mult *= 1 - 0.08 * self.pace - 0.12 * self.fatigue
+        if precise:
+            stroke_mult = min(stroke_mult, scale_mult**0.5)
+        self.usable_width = max(1.0, opts.page_width - opts.left_margin - opts.right_margin)
+        lean = lift = 0.0
+        if opts.enable_drift and not precise:
+            progress = (start_x - opts.left_margin) / self.usable_width
+            lean, pressure, lift = engine.motion.advance(rng, self.pace, self.fatigue, progress)
+            stroke_mult *= pressure
+            self.pace += engine.motion.pace
+        self.jitter = self.rhythm.swing * (1 + 0.36 * self.pace + 0.30 * self.fatigue)
+        if not precise:
+            stroke_mult *= self.rhythm.weight
+        # Sample even for precise labels so the rest of a seeded page stays in sync.
+        self.scale_x = float(rng.uniform(0.93, 1.08)) if opts.enable_allographs else 1.0
+        self.scale_y = float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0
+        self.baseline_shift = (
+            float(np.clip(rng.normal(0.0, 1.0), -2.2, 2.2)) if opts.enable_drift else 0.0
+        )
+        word_slant_delta = (
+            float(np.clip(rng.normal(0.0, 0.025), -0.055, 0.055)) if opts.enable_drift else 0.0
+        )
+        rotation = (
+            math.radians(float(np.clip(rng.normal(0.0, 0.45), -0.9, 0.9)))
+            if opts.enable_drift
+            else 0.0
+        )
+        self.slope = math.sin(rotation)
+        if precise:
+            self.scale_x = self.scale_y = 1.0
+            self.baseline_shift = word_slant_delta = self.slope = 0.0
+        else:
+            self.baseline_shift = (
+                self.baseline_shift * 0.035 * self.jitter + lift
+            ) * self.base_height
+            if opts.enable_drift:
+                self.scale_y *= 1 + engine.motion.size
+                self.slope *= 1.55 * self.rhythm.swing
+            word_slant_delta = (
+                word_slant_delta * 1.15 * self.jitter
+                + lean
+                + 0.048 * self.pace
+                + 0.042 * self.fatigue
+            )
+        self._apply_style(word, style, stroke_mult, word_slant_delta)
+
+    def _apply_style(self, word, style, stroke_mult, slant_delta):
+        """Apply script placement, emphasis and the quicker pace of short words."""
+        opts = self.opts
+        is_script_style = style.sub or style.sup
+        self.height = self.base_height * (0.62 if is_script_style else 1.0)
+        self.script_offset = 0.0
+        if style.sub:
+            self.script_offset = 0.28 * self.base_height
+        elif style.sup:
+            self.script_offset = -0.92 * self.base_height
+        self.slant = (
+            math.tan(math.radians(opts.slant_deg + (6.0 if style.italic else 0.0))) + slant_delta
+        )
+        stroke_mult = (
+            stroke_mult * (1.28 if style.bold else 1.0) * (0.80 if is_script_style else 1.0)
+        )
+
+        # Familiar function words tend to get a lighter, quicker stroke.
+        letter_count = sum(ch.isalpha() for ch in word)
+        self.alpha_shift, self.space_shift = 0.0, 0.0
+        if opts.enable_speed_variation and not self.precise:
+            if word.lower().strip(".,;:!?") in _FAST_WORDS or letter_count <= 2:
+                self.height *= 0.975
+                stroke_mult *= 0.94
+                self.alpha_shift = -9.0
+                self.space_shift = 0.018
+            elif letter_count >= 8:
+                self.height *= 1.018
+                stroke_mult *= 1.04
+                self.alpha_shift = 7.0
+                self.space_shift = -0.006
+
+        self.stroke_mult = stroke_mult
+
+    def place(self, cursor_x, ch, base_ch, style, line_phase, line_arc_amp, rng):
+        """Return the letter's scale and transform, including a superscript or subscript."""
+        opts = self.opts
+        unicode_sub = ch in UNICODE_SUB_MAP
+        unicode_sup = ch in UNICODE_SUP_MAP
+        is_script = unicode_sub or unicode_sup
+        line_progress = float(np.clip((cursor_x - opts.left_margin) / self.usable_width, 0.0, 1.0))
+        self.drift = 0.69 * self.drift + float(rng.normal(0, 0.034)) * self.jitter
+
+        letter_scale = 0.62 if is_script and not (style.sub or style.sup) else 1.0
+        scale_x = (
+            self.height
+            * letter_scale
+            * self.scale_x
+            * (float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0)
+        )
+        scale_y = (
+            self.height
+            * letter_scale
+            * self.scale_y
+            * (float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0)
+        )
+        local_slant = self.slant + (
+            0.032 * line_progress + self.drift if opts.enable_drift else 0.0
+        )
+        if self.precise:
+            local_slant = self.slant * 0.58
+            scale_x = scale_y = self.height * letter_scale
+        elif opts.x_height <= 18 and base_ch in "oaemnu":
+            scale_x *= 1.045
+
+        if opts.enable_drift and not self.precise:
+            arc = line_arc_amp * math.sin(math.pi * line_progress)
+            # Neighbouring letters move together. Reset at each word
+            # without imposing a repeating wave across the page.
+            self.bounce = 0.55 * self.bounce + rng.normal(0, 0.031)
+            phase = line_phase + line_progress * (10 + 3 * math.cos(line_phase))
+            wave = 0.062 * math.sin(phase) + 0.031 * math.sin(phase * 2.36)
+            y_jitter = self.jitter * (arc + self.height * (wave + self.bounce))
+        else:
+            y_jitter = 0.0
+        limit = self.height * 0.115
+        rotation_shift = max(-limit, min(limit, (cursor_x - self.start_x) * self.slope))
+        y_jitter += self.baseline_shift + rotation_shift
+        if not self.free_paper:
+            # On ruled sheets the writer periodically corrects toward the rule.
+            reach = 0.17 * self.height
+            y_jitter = reach * math.tanh(y_jitter / reach)
+        y_jitter += self.script_offset
+        if unicode_sub and not style.sub:
+            y_jitter += 0.28 * self.base_height
+        elif unicode_sup and not style.sup:
+            y_jitter -= 0.92 * self.base_height
+        # Widen the bowl of a compact letter without lengthening its stems.
+        proportions = self.rhythm if not self.precise and base_ch.islower() else None
+        return letter_scale, _LetterTransform(
+            scale_x, scale_y, local_slant, y_jitter, proportions, style.size
+        )
+
+    def advance(self, word, index, glyph, scale_x, letter_scale, rng):
+        """Return the horizontal advance, including the gap before the next letter."""
+        opts = self.opts
+        next_ch = word[index + 1] if index + 1 < len(word) else ""
+        extra_gap = -0.02 if glyph.high_exit else 0.0
+        if next_ch and next_ch in ".,;:!?":
+            extra_gap += 0.14
+        spacing = opts.letter_spacing + self.space_shift + extra_gap
+        if opts.enable_allographs and not self.precise:
+            self.stride = 0.47 * self.stride + rng.normal(0, self.rhythm.spacing)
+            # Let a broader bowl push the next stroke away a little.
+            stretch = scale_x / (self.height * letter_scale) - 1
+            spacing += self.stride + 0.43 * glyph.advance * stretch
+        if self.precise:
+            spacing = opts.letter_spacing
+        else:
+            spacing += -0.035 * self.pace - 0.022 * self.fatigue
+            if opts.enable_pen_lifts:
+                spacing += PAIR_SPACE.get(word[index : index + 2], 0.0)
+        return (glyph.advance + spacing) * self.height * letter_scale
+
+
+@dataclass
+class _WordStrokes:
+    """Joined strokes and late marks, with the letter indices owning each pen contact."""
+
+    runs: List[Tuple[Stroke, bool]] = field(default_factory=list)
+    marks: List[Tuple[Stroke, bool, str]] = field(default_factory=list)
+    crossbars: List[Tuple[int, Stroke]] = field(default_factory=list)
+    contacts: Dict[int, List[int]] = field(default_factory=dict)
+    active: Optional[Stroke] = None
+    right_edge: Optional[float] = None
+    previous: Optional[Glyph] = None
+    run_length: int = 0
+
+    def lift(self):
+        """Finish the connected run before starting a new contact."""
+        if self.active is not None:
+            self.runs.append((self.active, False))
+            self.active = None
+
+    def can_join(self, word, index, glyph, motion, rng):
+        """Decide whether the first stroke can continue the previous letter."""
+        ch = word[index]
+        joined = (
+            not motion.precise
+            and ch not in UNICODE_SUB_MAP
+            and ch not in UNICODE_SUP_MAP
+            and self.active is not None
+            and self.previous is not None
+            and self.previous.connect_next
+            and glyph.connect_prev
+            and len(glyph.strokes) == 1
+            and join_at(
+                word,
+                index,
+                self.run_length,
+                motion.pace,
+                motion.opts.enable_pen_lifts,
+                rng,
+                motion.rhythm.lift_rate,
+            )
+        )
+        self.run_length = self.run_length + 1 if joined else 1
+        return joined
+
+    def start(self, mapped, index, is_dot, connect_next):
+        """Keep a connectable exit open until the next letter is known."""
+        self.lift()
+        self.contacts[id(mapped)] = [index]
+        if connect_next and not is_dot:
+            self.active = mapped
+        else:
+            self.runs.append((mapped, is_dot))
+
+
 class RuledEngine:
     """Render using the concrete style's letter shapes and defaults."""
 
@@ -603,6 +870,13 @@ class RuledEngine:
         else:
             self.opts = replace(options, **kwargs)
 
+        from .pens.adapters import configure
+
+        reference = self.options_type.stroke_width
+        explicit = "stroke_width" in kwargs or self.opts.stroke_width != reference
+        self.inline_pens = {}
+        self.pen_settings = configure(self.opts, reference, explicit)
+        self.opts.stroke_width = reference
         validate_hand(
             self.opts.pen,
             self.opts.speed,
@@ -612,6 +886,8 @@ class RuledEngine:
             randomize_space=self.opts.randomize_space,
             starting_fatigue=self.opts.starting_fatigue,
             fatigue_rate=self.opts.fatigue_rate,
+            max_fatigue=self.opts.max_fatigue,
+            continuous_fatigue=self.opts.continuous_fatigue,
         )
         self.motion = Movement()
         self.show_through = 0.025
@@ -621,6 +897,16 @@ class RuledEngine:
         self.fatigue = self.opts.starting_fatigue
         self.spacing_rng = np.random.default_rng(self.opts.seed)
         self.figures = {}
+
+    @property
+    def _fatigue_effect(self) -> float:
+        """Scale pen movement without changing the fatigue carried between rows."""
+        if self.fatigue <= 1:
+            return self.fatigue
+        # Linear pressure loss would give strokes a negative width at high fatigue.
+        # Ease the changes above 1 so even a very tired hand can still write.
+        extra = self.fatigue - 1
+        return 1 + extra / (1 + extra / 4)
 
     def _advance(self, ch):
         """Return the advance of ch in x-heights, with a fallback for missing glyphs."""
@@ -906,7 +1192,7 @@ class RuledEngine:
                 bar = [(centre + 0.72 * (x - centre), y) for x, y in bar]
             yield bar, False, "t"
 
-    def _draw_word_strokes(self, draw, runs, marks, ink, width, alpha, height, rng):
+    def _draw_word_strokes(self, draw, runs, marks, ink, width, alpha, height, rng, owners=None):
         # Finish the connected strokes before returning to dot i's and cross t's.
         """Paint the connected runs and delayed marks onto draw in the chosen ink.
 
@@ -934,6 +1220,8 @@ class RuledEngine:
                 is_dot=is_dot,
                 pen=self.opts.pen,
                 writing=True,
+                role="tap" if is_dot else "run",
+                owners=owners.get(id(points)) if owners else None,
             )
 
         for points, is_dot, letter in marks:
@@ -954,6 +1242,8 @@ class RuledEngine:
                 is_dot=is_dot,
                 pen=self.opts.pen,
                 writing=True,
+                role="dot" if is_dot else "crossbar",
+                owners=owners.get(id(points)) if owners else None,
             )
 
     def _strike_word(self, draw, word, left, right, baseline, height, ink, supersample, rng):
@@ -971,7 +1261,9 @@ class RuledEngine:
             (0.5 * (x0 + x1), y + rng.normal(0, 1.0) * supersample),
             (x1, y - 1.0 * supersample),
         ]
-        _draw_variable_width_stroke(draw, catmull_rom_spline(line, 12), ink, 232, width * 0.84, rng)
+        _draw_variable_width_stroke(
+            draw, catmull_rom_spline(line, 12), ink, 232, width * 0.84, rng, role="strike"
+        )
         if len(word) >= 3:
             # For longer words, sweep back at a slightly different angle.
             sweep = [
@@ -980,7 +1272,130 @@ class RuledEngine:
                 (x0, y + 0.23 * height * supersample),
             ]
             _draw_variable_width_stroke(
-                draw, catmull_rom_spline(sweep, 14), ink, 205, width * 0.74, rng
+                draw, catmull_rom_spline(sweep, 14), ink, 205, width * 0.74, rng, role="strike"
+            )
+
+    def _pair_shift(self, previous_edge, mapped, previous, motion, supersample, rng):
+        """Keep the white gap in rn and cl readable after applying the letter transforms."""
+        opts = self.opts
+        # The projected edges include slant, stretch and the actual
+        # exit path. A constant space can split a word or close the gap.
+        clearance = opts.stroke_width * motion.stroke_mult + motion.height * rng.uniform(
+            0.077, 0.114
+        )
+        if previous == "c":
+            # Allow for the bowed l stem and round nib at the lip of c.
+            clearance += 0.29 * opts.stroke_width * motion.stroke_mult
+        error = clearance - (min(x for x, _ in mapped) - previous_edge) / supersample
+        return max(-0.32 * motion.height, min(0.30 * motion.height, error))
+
+    def _trace_letter(
+        self, strokes, word, index, glyph, motion, cursor_x, baseline_y, transform, rng
+    ):
+        """Append this letter's contacts and return the adjusted left edge."""
+        opts = self.opts
+        supersample = motion.supersample
+        ch = word[index]
+        joined = strokes.can_join(word, index, glyph, motion, rng)
+        previous_edge, strokes.right_edge = strokes.right_edge, None
+        for stroke_index in range(len(glyph.strokes)):
+            points, is_dot = self._shape_stroke(
+                glyph, stroke_index, word, index, joined, motion.pace, rng, motion.precise
+            )
+            mapped = self._map_points(points, cursor_x, baseline_y, *transform)
+            if (
+                stroke_index == 0
+                and previous_edge is not None
+                and opts.enable_pen_lifts
+                and not motion.precise
+                and word[index - 1 : index + 1] in ("rn", "cl")
+            ):
+                shift = self._pair_shift(
+                    previous_edge, mapped, word[index - 1], motion, supersample, rng
+                )
+                cursor_x += shift
+                mapped = [(x + shift * supersample, y) for x, y in mapped]
+            if word[index : index + 2] in ("rn", "cl"):
+                edge = max(x for x, _ in mapped)
+                if strokes.right_edge is None or edge > strokes.right_edge:
+                    strokes.right_edge = edge
+
+            if stroke_index == 0 and joined:
+                strokes.contacts[id(strokes.active)].append(index)
+                self._connect_stroke(
+                    strokes.active,
+                    mapped,
+                    glyph,
+                    strokes.previous.high_exit,
+                    motion.height * supersample,
+                    word[index - 1],
+                    ch,
+                )
+                continue
+
+            # Connecting across a round s that ends on the left would close it into an 8.
+            round_s = ch == "s" and opts.enable_pen_lifts and points[-1][0] < points[0][0]
+            connect_next = stroke_index == len(glyph.strokes) - 1 and glyph.connect_next
+            strokes.start(mapped, index, is_dot, connect_next and not round_s)
+
+        for mark in glyph.delayed:
+            dot = glyph.has_dot_strokes and len(mark) <= 2
+            if opts.enable_allographs and not motion.precise:
+                mark_points = self._vary_mark(mark, ch, dot, motion.pace, rng)
+            else:
+                mark_points = list(mark)
+            mapped = self._map_points(mark_points, cursor_x, baseline_y, *transform)
+            if ch == "t":
+                strokes.crossbars.append((index, mapped))
+                continue
+            if (
+                dot
+                and strokes.crossbars
+                and strokes.crossbars[-1][0] == index - 1
+                and not motion.precise
+            ):
+                gap = supersample * (opts.stroke_width * motion.stroke_mult + 0.105 * motion.height)
+                self._trim_crossbar(strokes.crossbars[-1][1], mapped[0], gap)
+            strokes.contacts[id(mapped)] = [index]
+            strokes.marks.append((mapped, dot, ch))
+        strokes.previous = glyph
+        return cursor_x
+
+    def _finish_word(self, draw, word, strokes, motion, style, ink, baseline_y, cursor_x, rng):
+        """Paint the connected strokes first, then dots, crossbars and strike-through."""
+        strokes.lift()
+        supersample = motion.supersample
+        start_x = motion.start_x
+        contacts = strokes.contacts
+        crossbars = strokes.crossbars
+        bar_index = 0
+        for bar in self._crossbars(word, crossbars, motion.pace, supersample, motion.precise, rng):
+            count = len(bar[2])
+            contacts[id(bar[0])] = [i for i, _ in crossbars[bar_index : bar_index + count]]
+            bar_index += count
+            strokes.marks.append(bar)
+        alpha = 240 + motion.alpha_shift + (10 if style.bold else 0)
+        width = self.opts.stroke_width * motion.stroke_mult * supersample
+        capture = getattr(draw._image, "_aw_capture", None)
+        if capture is not None:
+            capture.word(word, start_x, baseline_y, cursor_x - start_x)
+            contacts = {
+                k: tuple(capture.owners[i] for i in indices) for k, indices in contacts.items()
+            }
+        self._draw_word_strokes(
+            draw,
+            strokes.runs,
+            strokes.marks,
+            ink,
+            width,
+            alpha,
+            motion.height * supersample,
+            rng,
+            contacts,
+        )
+        if style.strike:
+            self._strike_word(
+                draw, word, start_x, cursor_x, baseline_y, motion.height, ink, supersample, rng
             )
 
     def _render_word(
@@ -1002,338 +1417,163 @@ class RuledEngine:
     ) -> float:
         """Draw word from (start_x, baseline_y) and return the next horizontal position.
 
-        Use draw for ink_rgb and hl_draw for the optional hl_rgb highlight.
+        The line renderer highlights complete phrases. Keep hl_draw and hl_rgb
+        in the shared calling convention for the pen-path engines.
         The text style, scale_mult and stroke_mult modify the normal pen settings.
         Use rng for variation, line_phase and line_arc_amp for baseline movement,
         and precise for fixed glyphs in equations and diagrams.
         """
-        opts = self.opts
+        motion = _WordMotion(self, word, style, rng, start_x, scale_mult, stroke_mult, precise)
+        strokes = _WordStrokes()
+        ink = style.color if style.color is not None else ink_rgb
         cursor_x = start_x
-        supersample = max(1, min(3, opts.supersample))
-        base_height = opts.x_height * scale_mult
-        rhythm = RHYTHMS.get(self.hand, RHYTHMS["ruled"])
-        pace = 0.0 if precise else self.pace
-        fatigue = 0.0 if precise else self.fatigue
-        stroke_mult *= PENS[opts.pen][0] * (1 - 0.08 * pace - 0.12 * fatigue)
-        if precise:
-            stroke_mult = min(stroke_mult, scale_mult**0.5)
-        usable_width = max(1.0, opts.page_width - opts.left_margin - opts.right_margin)
-        lean = lift = 0.0
-        if opts.enable_drift and not precise:
-            progress = (start_x - opts.left_margin) / usable_width
-            lean, pressure, lift = self.motion.advance(rng, pace, fatigue, progress)
-            stroke_mult *= pressure
-            pace += self.motion.pace
-        jitter = rhythm.swing * (1 + 0.36 * pace + 0.30 * fatigue)
-        if not precise:
-            stroke_mult *= rhythm.weight
-        word_scale_x = float(rng.uniform(0.93, 1.08)) if opts.enable_allographs else 1.0
-        word_scale_y = float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0
-        baseline_shift = (
-            float(np.clip(rng.normal(0.0, 1.0), -2.2, 2.2)) if opts.enable_drift else 0.0
-        )
-        word_slant_delta = (
-            float(np.clip(rng.normal(0.0, 0.025), -0.055, 0.055)) if opts.enable_drift else 0.0
-        )
-        rotation = (
-            math.radians(float(np.clip(rng.normal(0.0, 0.45), -0.9, 0.9)))
-            if opts.enable_drift
-            else 0.0
-        )
-        word_slope = math.sin(rotation)
-        if precise:
-            word_scale_x = word_scale_y = 1.0
-            baseline_shift = word_slant_delta = word_slope = 0.0
-        else:
-            baseline_shift = (baseline_shift * 0.035 * jitter + lift) * base_height
-            if opts.enable_drift:
-                word_scale_y *= 1 + self.motion.size
-                word_slope *= 1.55 * rhythm.swing
-            word_slant_delta = (
-                word_slant_delta * 1.15 * jitter + lean + 0.048 * pace + 0.042 * fatigue
-            )
-        is_script_style = style.sub or style.sup
-        letter_height = base_height * (0.62 if is_script_style else 1.0)
-        script_offset = 0.0
-        if style.sub:
-            script_offset = 0.28 * base_height
-        elif style.sup:
-            script_offset = -0.92 * base_height
-        base_slant = (
-            math.tan(math.radians(opts.slant_deg + (6.0 if style.italic else 0.0)))
-            + word_slant_delta
-        )
-        stroke_mult = (
-            stroke_mult * (1.28 if style.bold else 1.0) * (0.80 if is_script_style else 1.0)
-        )
-        word_ink = style.color if style.color is not None else ink_rgb
-
-        # Familiar function words tend to get a lighter, quicker stroke.
-        letter_count = sum(ch.isalpha() for ch in word)
-        word_alpha_shift, word_space_shift = 0.0, 0.0
-        if opts.enable_speed_variation and not precise:
-            if word.lower().strip(".,;:!?") in _FAST_WORDS or letter_count <= 2:
-                letter_height *= 0.975
-                stroke_mult *= 0.94
-                word_alpha_shift = -9.0
-                word_space_shift = 0.018
-            elif letter_count >= 8:
-                letter_height *= 1.018
-                stroke_mult *= 1.04
-                word_alpha_shift = 7.0
-                word_space_shift = -0.006
-
-        run_length = 0
-        fused_runs: List[Tuple[Stroke, bool]] = []
-        delayed_marks: List[Tuple[Stroke, bool, str]] = []
-        crossbars: List[Tuple[int, Stroke]] = []
-        active_run: Optional[Stroke] = None
-        prev_glyph: Optional[Glyph] = None
-
-        drift = bounce = stride = 0.0
-        right_edge = None
         for index, ch in enumerate(word):
-            unicode_sub = ch in UNICODE_SUB_MAP
-            unicode_sup = ch in UNICODE_SUP_MAP
             base_ch = UNICODE_SUB_MAP.get(ch, UNICODE_SUP_MAP.get(ch, ch))
-            is_script = unicode_sub or unicode_sup
             glyph = self.glyphs.get(base_ch)
-            if ch in self.figures:
-                if active_run:
-                    fused_runs.append((active_run, False))
-                    active_run = None
-                prev_glyph = None
-                fig = self.figures[ch]
-                fig.draw(self, draw, cursor_x, baseline_y, base_height, word_ink, rng)
-                cursor_x += fig.width * base_height
-                continue
-            if glyph is None:
-                if active_run is not None:
-                    fused_runs.append((active_run, False))
-                    active_run = None
-                prev_glyph = None
-                cursor_x += 0.55 * letter_height
+            if ch in self.figures or glyph is None:
+                strokes.lift()
+                strokes.previous = None
+                if ch in self.figures:
+                    figure = self.figures[ch]
+                    figure.draw(self, draw, cursor_x, baseline_y, motion.base_height, ink, rng)
+                    cursor_x += figure.width * motion.base_height
+                else:
+                    cursor_x += 0.55 * motion.height
                 continue
 
-            line_progress = float(np.clip((cursor_x - opts.left_margin) / usable_width, 0.0, 1.0))
-            drift = 0.69 * drift + float(rng.normal(0, 0.034)) * jitter
-
-            letter_scale = 0.62 if is_script and not is_script_style else 1.0
-            scale_x = (
-                letter_height
-                * letter_scale
-                * word_scale_x
-                * (float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0)
+            letter_scale, transform = motion.place(
+                cursor_x, ch, base_ch, style, line_phase, line_arc_amp, rng
             )
-            scale_y = (
-                letter_height
-                * letter_scale
-                * word_scale_y
-                * (float(rng.uniform(0.94, 1.06)) if opts.enable_allographs else 1.0)
+            cursor_x = self._trace_letter(
+                strokes, word, index, glyph, motion, cursor_x, baseline_y, transform, rng
             )
-            local_slant = base_slant + (0.032 * line_progress + drift if opts.enable_drift else 0.0)
-            if precise:
-                local_slant = base_slant * 0.58
-                scale_x = scale_y = letter_height * letter_scale
-            elif opts.x_height <= 18 and base_ch in "oaemnu":
-                scale_x *= 1.045
+            cursor_x += motion.advance(word, index, glyph, transform.scale_x, letter_scale, rng)
 
-            if opts.enable_drift and not precise:
-                arc = line_arc_amp * math.sin(math.pi * line_progress)
-                # Neighbouring letters move together. Reset at each word
-                # without imposing a repeating wave across the page.
-                bounce = 0.55 * bounce + rng.normal(0, 0.031)
-                phase = line_phase + line_progress * (10 + 3 * math.cos(line_phase))
-                wave = 0.062 * math.sin(phase) + 0.031 * math.sin(phase * 2.36)
-                y_jitter = jitter * (arc + letter_height * (wave + bounce))
-            else:
-                y_jitter = 0.0
-            limit = letter_height * 0.115
-            rotation_shift = max(-limit, min(limit, (cursor_x - start_x) * word_slope))
-            y_jitter += baseline_shift + rotation_shift
-            if not self.free_paper:
-                # On ruled sheets the writer periodically corrects toward the rule.
-                reach = 0.17 * letter_height
-                y_jitter = reach * math.tanh(y_jitter / reach)
-            y_jitter += script_offset
-            if unicode_sub and not style.sub:
-                y_jitter += 0.28 * base_height
-            elif unicode_sup and not style.sup:
-                y_jitter -= 0.92 * base_height
-
-            can_join = (
-                not precise
-                and not is_script
-                and active_run is not None
-                and prev_glyph is not None
-                and prev_glyph.connect_next
-                and glyph.connect_prev
-                and len(glyph.strokes) == 1
-                and join_at(
-                    word, index, run_length, pace, opts.enable_pen_lifts, rng, rhythm.lift_rate
-                )
-            )
-            run_length = run_length + 1 if can_join else 1
-
-            # Give compact hands more room inside the bowls without growing
-            # ascenders and descenders into the rows above and below.
-            proportions = rhythm if not precise and base_ch.islower() else None
-            previous_edge, right_edge = right_edge, None
-            for stroke_index in range(len(glyph.strokes)):
-                points, is_dot = self._shape_stroke(
-                    glyph, stroke_index, word, index, can_join, pace, rng, precise
-                )
-                mapped = self._map_points(
-                    points,
-                    cursor_x,
-                    baseline_y,
-                    scale_x,
-                    scale_y,
-                    local_slant,
-                    y_jitter,
-                    proportions,
-                    style.size,
-                )
-
-                if (
-                    stroke_index == 0
-                    and previous_edge is not None
-                    and opts.enable_pen_lifts
-                    and not precise
-                    and word[index - 1 : index + 1] in ("rn", "cl")
-                ):
-                    # The projected edges include slant, stretch and the actual
-                    # exit path. A constant space can split a word or close the gap.
-                    clearance = opts.stroke_width * stroke_mult + letter_height * rng.uniform(
-                        0.077, 0.114
-                    )
-                    if word[index - 1] == "c":
-                        # Allow for the bowed l stem and round nib at the lip of c.
-                        clearance += 0.29 * opts.stroke_width * stroke_mult
-                    error = clearance - (min(x for x, _ in mapped) - previous_edge) / supersample
-                    shift = max(-0.32 * letter_height, min(0.30 * letter_height, error))
-                    cursor_x += shift
-                    mapped = [(x + shift * supersample, y) for x, y in mapped]
-                if word[index : index + 2] in ("rn", "cl"):
-                    edge = max(x for x, _ in mapped)
-                    right_edge = edge if right_edge is None else max(edge, right_edge)
-
-                if stroke_index == 0 and can_join and active_run is not None:
-                    self._connect_stroke(
-                        active_run,
-                        mapped,
-                        glyph,
-                        prev_glyph.high_exit,
-                        letter_height * supersample,
-                        word[index - 1],
-                        ch,
-                    )
-                else:
-                    if active_run is not None:
-                        fused_runs.append((active_run, False))
-                        active_run = None
-                    if is_dot:
-                        fused_runs.append((mapped, True))
-                    elif ch == "s" and opts.enable_pen_lifts and points[-1][0] < points[0][0]:
-                        # A round s finishes on its left. Connecting back across
-                        # the bottom of the letter would close it into an 8.
-                        fused_runs.append((mapped, False))
-                    elif stroke_index == len(glyph.strokes) - 1 and glyph.connect_next:
-                        active_run = list(mapped)
-                    else:
-                        fused_runs.append((mapped, False))
-
-            for mark in glyph.delayed:
-                dot = glyph.has_dot_strokes and len(mark) <= 2
-                if opts.enable_allographs and not precise:
-                    mark_points = self._vary_mark(mark, ch, dot, pace, rng)
-                else:
-                    mark_points = list(mark)
-                mapped_mark = self._map_points(
-                    mark_points,
-                    cursor_x,
-                    baseline_y,
-                    scale_x,
-                    scale_y,
-                    local_slant,
-                    y_jitter,
-                    proportions,
-                    style.size,
-                )
-                if ch == "t":
-                    crossbars.append((index, mapped_mark))
-                else:
-                    if dot and crossbars and crossbars[-1][0] == index - 1 and not precise:
-                        gap = supersample * (
-                            opts.stroke_width * stroke_mult + 0.105 * letter_height
-                        )
-                        self._trim_crossbar(crossbars[-1][1], mapped_mark[0], gap)
-                    delayed_marks.append((mapped_mark, dot, ch))
-
-            prev_glyph = glyph
-            next_ch = word[index + 1] if index + 1 < len(word) else ""
-            extra_gap = -0.02 if glyph.high_exit else 0.0
-            if next_ch and next_ch in ".,;:!?":
-                extra_gap += 0.14
-            spacing = opts.letter_spacing + word_space_shift + extra_gap
-            if opts.enable_allographs and not precise:
-                stride = 0.47 * stride + rng.normal(0, rhythm.spacing)
-                # Let a broader bowl push the next stroke away a little.
-                stretch = scale_x / (letter_height * letter_scale) - 1
-                spacing += stride + 0.43 * glyph.advance * stretch
-            if precise:
-                spacing = opts.letter_spacing
-            else:
-                spacing += -0.035 * pace - 0.022 * fatigue
-                if opts.enable_pen_lifts:
-                    spacing += PAIR_SPACE.get(word[index : index + 2], 0.0)
-            cursor_x += (glyph.advance + spacing) * letter_height * letter_scale
-
-        if active_run is not None:
-            fused_runs.append((active_run, False))
-
-        delayed_marks.extend(self._crossbars(word, crossbars, pace, supersample, precise, rng))
-        alpha = 240 + word_alpha_shift + (10 if style.bold else 0)
-        width = opts.stroke_width * stroke_mult * supersample
-        self._draw_word_strokes(
-            draw,
-            fused_runs,
-            delayed_marks,
-            word_ink,
-            width,
-            alpha,
-            letter_height * supersample,
-            rng,
-        )
-        if style.strike:
-            self._strike_word(
-                draw, word, start_x, cursor_x, baseline_y, letter_height, word_ink, supersample, rng
-            )
+        self._finish_word(draw, word, strokes, motion, style, ink, baseline_y, cursor_x, rng)
         return cursor_x
 
-    def _mark(self, draw, marker, end, baseline, unit, rng):
-        """Fill a highlight on draw from marker (start, colour) to end.
-
-        Use baseline and the x-height unit for placement, varying the edges with rng.
-        """
-        start, color = marker
-        ss = self.opts.supersample
-        left = (start - unit * rng.uniform(0.13, 0.36)) * ss
-        right = (end + unit * rng.uniform(0.19, 0.52)) * ss
-        skew = unit * ss * rng.uniform(0.03, 0.26)
-        top, bottom = (baseline - unit * 1.23) * ss, (baseline + unit * 0.26) * ss
-        drift = rng.normal(0, 0.072 * unit * ss)
-        draw.polygon(
-            [
-                (left + skew, top),
-                ((left + right) / 2, top - drift),
-                (right + skew, top + drift),
-                (right, bottom + drift),
-                ((left + right) / 2, bottom - 0.6 * drift),
-                (left, bottom),
-            ],
-            fill=(*color, 129),
+    def _line_gaps(self, tokens, scale_mult, unit, max_width):
+        """Fit natural gaps near the end of the line without changing explicit word spacing."""
+        widths = sum(
+            self._measure_word(w, scale_mult * st.size, st) for w, st in tokens if w != " "
         )
+        gaps = {
+            i: unit * style.size * self.gap(tokens[i - 1][0], tokens[i + 1][0])
+            for i, (word, style) in enumerate(tokens)
+            if word == " " and style.word_gap is None
+        }
+        shortage = max(0.0, widths + sum(gaps.values()) - max_width) if max_width else 0.0
+        for i in reversed(list(gaps)[-4:]):
+            reduction = min(0.16 * gaps[i], shortage)
+            gaps[i] -= reduction
+            shortage -= reduction
+        return gaps
+
+    def _space_width(self, tokens, i, gaps, unit, rng):
+        """Return the width of the space at index i, accounting for punctuation and pace."""
+        st = tokens[i][1]
+        opts = self.opts
+        spread = 0.17 + 0.035 * self.pace + 0.04 * self._fatigue_effect
+        # Consume the usual draw so a spacing change keeps the same pen sequence.
+        ratio = float(rng.uniform(1 - spread, 1 + spread))
+        if st.word_gap is not None:
+            return unit * st.size * st.word_gap
+        if opts.enable_speed_variation:
+            previous = tokens[i - 1][0]
+            if previous.endswith((".", "!", "?", ":", ";")):
+                ratio += 0.17
+            elif previous.lower() in _FAST_WORDS:
+                ratio -= 0.08
+            if self.pace > 0:
+                # Rushed strokes already reduce the advances. Keep the
+                # spaces around narrow letters recognisable as word breaks.
+                ratio = max(ratio, 0.76 + 0.19 * self.pace)
+        return gaps[i] * ratio
+
+    def _mask_underline(self, underline, writing, supersample):
+        """Leave a gap in the underline wherever a descender crosses it."""
+        # Dilate only the band around the underline, never an entire A4 page.
+        alpha = underline.getchannel("A")
+        bounds = alpha.getbbox()
+        if bounds:
+            x, y, right, bottom = bounds
+            pad = max(1, round(self.opts.stroke_width * supersample * 0.85))
+            box = (
+                max(x - pad, 0),
+                max(y - pad, 0),
+                min(right + pad, alpha.width),
+                min(bottom + pad, alpha.height),
+            )
+            letters = writing.crop(box).getchannel("A")
+            halo = letters.filter(ImageFilter.MaxFilter(size=2 * pad + 1))
+            alpha.paste(0, box, halo.point(lambda v: 185 if v > 68 else 0))
+            underline.putalpha(alpha)
+
+    def _underline_segments(self, tokens, positions, ink_rgb, scale_mult, cursor_x):
+        """Group neighbouring underlined words that share a pen and colour."""
+        segments = []
+        start = last_end = None
+        active_pen = active_color = None
+        size = 1.0
+        for index, left, right, pen in positions:
+            style = tokens[index][1]
+            color = style.color or ink_rgb
+            if start is not None and (
+                not style.underline or pen != active_pen or color != active_color
+            ):
+                end = last_end
+                # Leave a little ink in an ordinary trailing space. Explicit
+                # gaps and changes of size end exactly at the previous word.
+                if (
+                    not style.underline
+                    and style.size == size == 1.0
+                    and tokens[index - 1][0] == " "
+                    and tokens[index - 1][1].word_gap is None
+                ):
+                    end = left - self.opts.word_spacing * self.opts.x_height * scale_mult * 0.6
+                segments.append((start, end, active_color, size, active_pen))
+                start = None
+            if style.underline:
+                if start is None:
+                    start, active_color, size, active_pen = left, color, style.size, pen
+                else:
+                    size = max(size, style.size)
+            last_end = right
+        if start is not None:
+            segments.append((start, cursor_x, active_color, size, active_pen))
+        return segments
+
+    def _draw_underlines(self, ink_layer, writing, segments, baseline_y, unit, stroke_mult, rng):
+        """Draw each segment at the same depth relative to its text size."""
+        capture = getattr(ink_layer, "_aw_capture", None)
+        supersample = max(1, min(3, self.opts.supersample))
+        masked = writing is not ink_layer
+        layer = ink_layer if capture else Image.new("RGBA", ink_layer.size)
+        draw = ImageDraw.Draw(layer)
+        depth = rng.uniform(0.31, 0.47)
+        for left, right, color, scale, pen in segments:
+            if capture:
+                capture.pen = pen
+            y = (baseline_y + unit * scale * depth) * supersample
+            pen_line(
+                draw,
+                [
+                    (left * supersample, y),
+                    (right * supersample, y + rng.normal(0, 0.09 * unit * supersample)),
+                ],
+                color,
+                self.opts.stroke_width * stroke_mult * supersample * 0.88 * scale**0.66,
+                rng,
+                self.opts.pen,
+                role="underline",
+            )
+
+        if capture:
+            capture.pen = None
+        if masked:
+            self._mask_underline(layer, writing, supersample)
+        if not capture:
+            ink_layer.alpha_composite(layer)
 
     def _render_token_line(
         self,
@@ -1359,146 +1599,89 @@ class RuledEngine:
         """
         opts = self.opts
         ss = max(1, min(3, opts.supersample))
-        hl_draw = ImageDraw.Draw(hl_layer)
         cursor_x = x_start
         line_phase = float(rng.uniform(0.0, math.tau))
         line_arc = float(rng.normal(0.0, 2.2)) if opts.enable_drift else 0.0
 
-        # underline, with a gap where letters dip
-        use_mask = opts.enable_underline_mask and (
-            force_underline or any(st.underline for w, st in tokens if w != " ")
+        inline_underline = not force_underline and any(
+            style.underline for word, style in tokens if word != " "
         )
+        use_mask = opts.enable_underline_mask and (force_underline or inline_underline)
         target_layer = Image.new("RGBA", ink_layer.size, (0, 0, 0, 0)) if use_mask else ink_layer
-        t_draw = ImageDraw.Draw(target_layer)
+        draw = ImageDraw.Draw(target_layer)
 
-        ul_segments: List[Tuple[float, float, RGB, float]] = []
-        underline_size = 1.0
-        active_ul_start: Optional[float] = None
-        active_ul_color: RGB = underline_color or ink_rgb
-
-        widths = sum(
-            self._measure_word(w, scale_mult * st.size, st) for w, st in tokens if w != " "
-        )
+        capture = getattr(ink_layer, "_aw_capture", None)
+        positions = []
         unit = opts.x_height * scale_mult
-        # Only natural spaces may be tightened to fit the last word.
-        gaps = {
-            i: unit * style.size * self.gap(tokens[i - 1][0], tokens[i + 1][0])
-            for i, (word, style) in enumerate(tokens)
-            if word == " " and style.word_gap is None
-        }
-        shortage = max(0.0, widths + sum(gaps.values()) - max_width) if max_width else 0.0
-        for i in reversed(list(gaps)[-4:]):
-            reduction = min(0.16 * gaps[i], shortage)
-            gaps[i] -= reduction
-            shortage -= reduction
+        gaps = self._line_gaps(tokens, scale_mult, unit, max_width)
         active_marker = None
         last_word_end = x_start
         marker_size = 1.0
-        for i, (word, st) in enumerate(tokens):
+
+        def finish_highlight():
+            """Include the spaces within the phrase, but leave the trailing space clear."""
+            start, color = active_marker
+            swipe(
+                hl_layer,
+                start * ss,
+                last_word_end * ss,
+                baseline_y * ss,
+                unit * marker_size * ss,
+                color,
+                rng,
+            )
+
+        for i, (word, style) in enumerate(tokens):
             if word == " ":
-                spread = 0.17 + 0.035 * self.pace + 0.04 * self.fatigue
-                # Consume the usual draw so a spacing change keeps the same pen sequence.
-                ratio = float(rng.uniform(1 - spread, 1 + spread))
-                if st.word_gap is not None:
-                    cursor_x += unit * st.size * st.word_gap
-                    continue
-                if opts.enable_speed_variation:
-                    previous = tokens[i - 1][0]
-                    if previous.endswith((".", "!", "?", ":", ";")):
-                        ratio += 0.17
-                    elif previous.lower() in _FAST_WORDS:
-                        ratio -= 0.08
-                    if self.pace > 0:
-                        # Rushed strokes already reduce the advances. Keep the
-                        # spaces around narrow letters recognisable as word breaks.
-                        ratio = max(ratio, 0.76 + 0.19 * self.pace)
-                cursor_x += gaps[i] * ratio
+                cursor_x += self._space_width(tokens, i, gaps, unit, rng)
                 continue
-            marker_color = (st.highlight_color or hl_rgb) if st.highlight else None
-            if active_marker and (active_marker[1] != marker_color or marker_size != st.size):
-                self._mark(
-                    hl_draw, active_marker, last_word_end, baseline_y, unit * marker_size, rng
-                )
+            marker_color = (style.highlight_color or hl_rgb) if style.highlight else None
+            if active_marker and (active_marker[1] != marker_color or marker_size != style.size):
+                finish_highlight()
                 active_marker = None
             if marker_color and not active_marker:
                 active_marker = cursor_x, marker_color
-                marker_size = st.size
-            wx0 = cursor_x
+                marker_size = style.size
+            word_start = cursor_x
+            pen = self.inline_pens.get(style.pen)
+            if capture:
+                capture.pen = pen
             cursor_x = self._render_word(
-                t_draw,
-                hl_draw,
+                draw,
+                None,
                 word,
                 cursor_x,
                 baseline_y,
                 ink_rgb,
                 hl_rgb,
-                st,
+                style,
                 rng,
-                scale_mult=scale_mult * st.size,
-                stroke_mult=stroke_mult * st.size**0.66,
+                scale_mult=scale_mult * style.size,
+                stroke_mult=stroke_mult * style.size**0.66,
                 line_phase=line_phase,
                 line_arc_amp=line_arc,
             )
-            if not force_underline:
-                if st.underline:
-                    if active_ul_start is None:
-                        active_ul_start = wx0
-                        active_ul_color = st.color or ink_rgb
-                        underline_size = st.size
-                    else:
-                        underline_size = max(underline_size, st.size)
-                elif active_ul_start is not None:
-                    end = last_word_end
-                    if st.size == underline_size == 1.0 and tokens[i - 1][1].word_gap is None:
-                        end = wx0 - opts.word_spacing * opts.x_height * scale_mult * 0.6
-                    ul_segments.append((active_ul_start, end, active_ul_color, underline_size))
-                    active_ul_start = None
+            if capture:
+                capture.pen = None
+            if inline_underline:
+                positions.append((i, word_start, cursor_x, pen))
             last_word_end = cursor_x
 
         if active_marker:
-            self._mark(hl_draw, active_marker, last_word_end, baseline_y, unit * marker_size, rng)
-        if not force_underline and active_ul_start is not None:
-            ul_segments.append((active_ul_start, cursor_x, active_ul_color, underline_size))
-        if force_underline and cursor_x > x_start:
-            largest = max(st.size for _, st in tokens)
-            ul_segments.append(
-                (x_start - 10.0, cursor_x + 12.0, underline_color or ink_rgb, largest)
+            finish_highlight()
+        if inline_underline:
+            segments = self._underline_segments(tokens, positions, ink_rgb, scale_mult, cursor_x)
+        elif force_underline and cursor_x > x_start:
+            size = max(style.size for _, style in tokens)
+            pen = self.inline_pens.get(tokens[0][1].pen)
+            segments = [(x_start - 10.0, cursor_x + 12.0, underline_color or ink_rgb, size, pen)]
+        else:
+            segments = []
+
+        if segments:
+            self._draw_underlines(
+                ink_layer, target_layer, segments, baseline_y, unit, stroke_mult, rng
             )
-
-        if ul_segments:
-            ul_layer = Image.new("RGBA", ink_layer.size, (0, 0, 0, 0))
-            ul_draw = ImageDraw.Draw(ul_layer)
-            depth = rng.uniform(0.31, 0.47)
-            for ux0, ux1, uc, scale in ul_segments:
-                uy = (baseline_y + unit * scale * depth) * ss
-                pen_line(
-                    ul_draw,
-                    [(ux0 * ss, uy), (ux1 * ss, uy + rng.normal(0, 0.09 * unit * ss))],
-                    uc,
-                    opts.stroke_width * stroke_mult * ss * 0.88 * scale**0.66,
-                    rng,
-                    opts.pen,
-                )
-
-            if use_mask:
-                # Dilate only the band around the underline, never an entire A4 page.
-                ua = ul_layer.getchannel("A")
-                bounds = ua.getbbox()
-                if bounds:
-                    x, y, r, b = bounds
-                    pad = max(1, round(opts.stroke_width * ss * 0.85))
-                    box = (
-                        max(x - pad, 0),
-                        max(y - pad, 0),
-                        min(r + pad, ua.width),
-                        min(b + pad, ua.height),
-                    )
-                    ta = target_layer.crop(box).getchannel("A")
-                    halo = ta.filter(ImageFilter.MaxFilter(size=2 * pad + 1))
-                    ua.paste(0, box, halo.point(lambda v: 185 if v > 68 else 0))
-                    ul_layer.putalpha(ua)
-            ink_layer.alpha_composite(ul_layer)
-
         if use_mask:
             ink_layer.alpha_composite(target_layer)
 
@@ -1536,8 +1719,7 @@ class RuledEngine:
             ghost.putalpha(ghost_alpha)
             out.alpha_composite(ghost)
 
-        # highlighter goes under the ink
-        out.alpha_composite(highlight)
+        tint(out, highlight)
 
         if opts.enable_bleed:
             # Blur premultiplied colour so clear pixels don't give blue ink a black rim.
@@ -1555,6 +1737,12 @@ class RuledEngine:
             mult_rgb = (paper_arr * ink_arr[:, :, :3]) / 255.0
             blended = np.clip(paper_arr * (1.0 - coverage) + mult_rgb * coverage, 0, 255)
             final_rgb.paste(Image.fromarray(blended.astype(np.uint8)), box)
+        rendered = ink_hi._aw_capture.render(self.pen_settings, final_rgb)
+        final_rgb = rendered.image(final_rgb)
+        if opts.enable_ghosting:
+            ink_alpha = Image.fromarray(
+                np.maximum(np.asarray(ink_alpha), np.asarray(rendered.mask()))
+            )
         if abs(tilt_deg) > 1e-3:
             final_rgb = final_rgb.rotate(
                 tilt_deg, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=fill_rgb

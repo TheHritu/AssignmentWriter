@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "index",
+  "model": "marker",
+  "name": "Index",
+  "width_scale": 1.42,
+  "tip": {
+    "shape": "chisel",
+    "angle_deg": 25,
+    "aspect_ratio": 2.8,
+    "radius": 0.16
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 1.5,
+    "dwell_gain": 0.05
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 8,
+    "release_ms": 17,
+    "downstroke": 0.09
+  }
+}

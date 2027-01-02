@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
 
 from ._validation import validate_dimensions
+from .pens.profiles import AdditionalPenConfig
 
 Point = Tuple[float, float]
 RGB = Tuple[int, int, int]
@@ -358,6 +359,12 @@ def iter_essay_pages(
     randomize_space: bool = False,
     starting_fatigue: float = 0.0,
     fatigue_rate: float = 1.0,
+    max_fatigue: float = 1.0,
+    continuous_fatigue: bool = False,
+    pen: Optional[str] = None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
+    **pen_options,
 ) -> Iterator[Image.Image]:
     """Yield one Pillow image per page of essay text.
 
@@ -387,8 +394,14 @@ def iter_essay_pages(
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
+        pen: Pen name. Defaults to ballpoint or the model in the profile.
+        pen_config: Optional AdditionalPenConfig with overrides for the pen.
+        paper_surface: "notebook" (default), "smooth", "absorbent", "toothy" or "photo".
+        **pen_options: Other RenderOptions settings such as speed.
     """
     opts = RenderOptions(
         page_width=page_width,
@@ -408,12 +421,18 @@ def iter_essay_pages(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
         word_spacing=word_spacing,
         ink_color=ink_rgb,
         heading_color=heading_rgb,
         seed=seed,
         enable_page_numbers=page_numbers,
         date_str=date_str,
+        pen=pen,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
+        **pen_options,
     )
     yield from HandwritingEngine(opts).iter_pages(
         text, title, theme, "plain" if plain else "markdown"
@@ -422,7 +441,11 @@ def iter_essay_pages(
 
 @dataclass
 class RenderOptions:
-    """Page dimensions, writing style and optional date for the essay engine."""
+    """Page dimensions, writing style and optional date for the essay engine.
+
+    Use pen_config for AdditionalPenConfig overrides. The paper_surface choices
+    are "notebook" (default), "smooth", "absorbent", "toothy" and "photo".
+    """
 
     page_width: int = 1650
     page_height: int = 2300
@@ -448,13 +471,18 @@ class RenderOptions:
     bottom_margin: float = 120.0
     date_str: Optional[str] = None
     speed: str = "normal"
-    pen: str = "ballpoint"
+    pen: Optional[str] = None
     fatigue: float = 0.35
     min_spacing: Optional[float] = None
     max_spacing: Optional[float] = None
     randomize_space: bool = False
     starting_fatigue: float = 0.0
     fatigue_rate: float = 1.0
+    max_fatigue: float = 1.0
+    continuous_fatigue: bool = False
+    pen_config: Optional[AdditionalPenConfig] = None
+    paper_surface: Optional[str] = None
+    width_is_explicit: Optional[bool] = None
 
 
 class HandwritingEngine:
@@ -465,9 +493,7 @@ class HandwritingEngine:
         if options is None:
             self.opts = RenderOptions(**kwargs)
         else:
-            self.opts = options
-            for key, value in kwargs.items():
-                setattr(self.opts, key, value)
+            self.opts = replace(options, **kwargs) if kwargs else options
 
     def render_pages(
         self, text: str, title: Optional[str] = None, theme: str = "essay", fmt: str = "auto"

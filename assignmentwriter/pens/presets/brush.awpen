@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "sumi",
+  "model": "brush",
+  "name": "Sumi",
+  "width_scale": 1.13,
+  "tip": {
+    "shape": "bundle",
+    "angle_deg": 50,
+    "aspect_ratio": 1.35,
+    "bend": 0.62,
+    "dry_strands": 0.3
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 1.8,
+    "dwell_gain": 0.12
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 13,
+    "release_ms": 28,
+    "downstroke": 0.34
+  }
+}

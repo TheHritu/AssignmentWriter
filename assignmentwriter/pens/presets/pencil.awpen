@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "study-hb",
+  "model": "pencil",
+  "name": "Study HB",
+  "width_scale": 0.98,
+  "tip": {
+    "shape": "ellipse",
+    "angle_deg": 28,
+    "aspect_ratio": 1.25,
+    "hardness": "HB",
+    "sharpness": 0.8,
+    "tilt_deg": 25
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 0,
+    "dwell_gain": 0
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 9,
+    "release_ms": 15,
+    "downstroke": 0.16
+  }
+}
