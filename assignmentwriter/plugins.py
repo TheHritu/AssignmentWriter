@@ -12,6 +12,7 @@ from . import RGB, AssignmentResult, PreflightReport, _photo_pages, photo_compos
 from ._spaces import PageAnalysis as PageAnalysis
 from ._spaces import inspect_page as inspect_page
 from .notebook import NotebookLayout, layout_for, prepare, sources
+from .pens.profiles import AdditionalPenConfig, profile_path
 
 
 def preview_notebook(
@@ -81,7 +82,9 @@ def check_notebook(
     Args:
         photo_path: One photo path or a sequence of paths.
         text: Optional notes to lay out. Omit to check only the page geometry.
-        **options: The same handwriting and layout options as iter_notebook_pages().
+        **options: The same options as iter_notebook_pages(), including pen_config
+            and paper_surface ("notebook" by default, "smooth", "absorbent",
+            "toothy" or "photo").
 
     Returns:
         A PreflightReport with row counts, sheet measurements and warnings.
@@ -108,14 +111,18 @@ def iter_notebook_pages(
     enhance: bool = True,
     seed: int = 77,
     speed: str = "normal",
-    pen: str = "ballpoint",
+    pen: Optional[str] = None,
     fatigue: float = 0.35,
     min_spacing: Optional[float] = None,
     max_spacing: Optional[float] = None,
     randomize_space: bool = False,
     starting_fatigue: float = 0.0,
     fatigue_rate: float = 1.0,
+    max_fatigue: float = 1.0,
+    continuous_fatigue: bool = False,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
 ) -> Iterator[Image.Image]:
     """Render notebook pages as they are needed.
 
@@ -132,13 +139,19 @@ def iter_notebook_pages(
         enhance: Adjust contrast and lighting before adding ink.
         seed: Non-negative integer for repeatable handwriting.
         speed: Writing pace ("careful", "normal" or "rushed").
-        pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
+        pen: Pen model. The default is ballpoint unless the profile specifies a model.
+        pen_config: Optional AdditionalPenConfig for a profile, nib, pressure and motion.
+        paper_surface: Use "notebook" (default) for ordinary paper, "smooth" for crisp
+            edges, "absorbent" for more spread, "toothy" for grain or "photo" to
+            sample the page texture. This leaves the page layout unchanged.
         fatigue: Amount of gradual variation down the page, from 0 to 1.
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
 
     Returns:
@@ -165,6 +178,10 @@ def iter_notebook_pages(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
         layout=layout,
     )
 
@@ -183,14 +200,18 @@ def render_notebook(
     enhance: bool = True,
     seed: int = 77,
     speed: str = "normal",
-    pen: str = "ballpoint",
+    pen: Optional[str] = None,
     fatigue: float = 0.35,
     min_spacing: Optional[float] = None,
     max_spacing: Optional[float] = None,
     randomize_space: bool = False,
     starting_fatigue: float = 0.0,
     fatigue_rate: float = 1.0,
+    max_fatigue: float = 1.0,
+    continuous_fatigue: bool = False,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
 ) -> AssignmentResult:
     """Write notes on one or more blank notebook photos.
 
@@ -207,13 +228,19 @@ def render_notebook(
         enhance: Adjust contrast and lighting before adding ink.
         seed: Non-negative integer for repeatable handwriting.
         speed: Writing pace ("careful", "normal" or "rushed").
-        pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
+        pen: Pen model. The default is ballpoint unless the profile specifies a model.
+        pen_config: Optional AdditionalPenConfig for a profile, nib, pressure and motion.
+        paper_surface: Use "notebook" (default) for ordinary paper, "smooth" for crisp
+            edges, "absorbent" for more spread, "toothy" for grain or "photo" to
+            sample the page texture. This leaves the page layout unchanged.
         fatigue: Amount of gradual variation down the page, from 0 to 1.
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
 
     Returns:
@@ -240,9 +267,16 @@ def render_notebook(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
         layout=layout,
     )
     inputs = [photo_path] if isinstance(photo_path, (str, Path)) else list(photo_path)
     if isinstance(layout, (str, Path)):
         inputs.append(layout)
+    profile = profile_path(pen_config)
+    if profile is not None:
+        inputs.append(profile)
     return AssignmentResult(list(pages), sources=inputs)

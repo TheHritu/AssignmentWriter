@@ -13,10 +13,12 @@
 
 <p align="center">
   <a href="#more-notebook-photos"><b>Notebook&nbsp;photos</b></a>&nbsp;·
+  <a href="#whats-new-in-v35">New&nbsp;in&nbsp;v3.5</a>&nbsp;·
   <a href="#whats-new-in-v31">New&nbsp;in&nbsp;v3.1</a>&nbsp;·
   <a href="#install">Install</a>&nbsp;·
   <a href="#with-using-python">With&nbsp;using&nbsp;python&nbsp;</a>&nbsp;·
   <a href="#style-gallery">Styles</a>&nbsp;·
+  <a href="#pen-examples">Pens</a>&nbsp;·
   <a href="docs/formatting.md">Formatting</a>&nbsp;·
   <a href="docs/guide.md">Guide</a>&nbsp;·
   <a href="#cli">CLI</a>
@@ -38,8 +40,23 @@ Start with a photo of a ruled page. `render_notebook()` detects the lines, follo
 | :---------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------: |
 | [![Blank white notebook](examples/notebooks/v-blank-notebook.jpg)](examples/notebooks/v-blank-notebook.jpg) | [![Green starting row, blue ruling and orange margins](examples/notebooks/v-notebook-guides.png)](examples/notebooks/v-notebook-guides.png) | [![notes aligned to the photographed lines](examples/notebooks/v-notes-notebook.png)](examples/notebooks/v-notes-notebook.png) |
 
-[Sample photo](examples/notebooks/v-blank-notebook.jpg) · [Python script](examples/notebooks/write_on_notebook.py) · [Full-size result](examples/notebooks/v-notes-notebook.png) ·
+[Photo shown above](examples/notebooks/v-blank-notebook.jpg) · [Full-size result](examples/notebooks/v-notes-notebook.png) · [Starter script](examples/notebooks/write_on_notebook.py) with [spiral.jpg](examples/notebooks/spiral.jpg) ·
 [Continue existing notes](#continue-a-partly-written-page) · [Fill worksheets](#fill-a-worksheet) · [Draw tables and diagrams](#tables-and-diagrams)
+
+## What's new in v3.5
+
+**Advanced pen simulation** works with all seven handwriting styles. Pick a pen for the page with `pen="fountain"`, then switch for a word or two with `[pen=marker]**Important**[/pen]`. Your usual ink and heading colours still apply.
+
+[![The same sentence in the neat style, written with ballpoint, gel, fountain, pencil, marker and brush](docs/assets/advanced-pens.png)](docs/guide.md#advanced-pen-simulation)
+
+[Pen gallery](#pen-examples) · [All six pages (PDF)](docs/assets/advanced-pens.pdf) · [Pen settings](docs/guide.md#advanced-pen-simulation) · [Mix pens with formatting](docs/formatting.md#inline-pens)
+
+**Fatigue controls** let you choose how tired the handwriting gets and whether it resets at a page break. The examples show two consecutive pages from the same notebook.
+
+- **Fatigue limit** — Raise the default ceiling from `1` to `10` with `max_fatigue=10`. This example uses `fatigue_rate=30` so the handwriting reaches that limit on page 1 ( **see [Example](docs/assets/max-fatigue.png)** ).
+- **Continuous fatigue** — Each page normally starts fresh. Set `continuous_fatigue=True` to pick up where the previous page left off. Page 2 starts at `10` and stays there ( **see [Example](docs/assets/continuous-fatigue.pdf)** ).
+
+[Fatigue settings and Python example](docs/guide.md#word-spacing-and-fatigue)
 
 ## What's new in v3.1
 
@@ -114,6 +131,8 @@ The pink overlay shows protected areas, including faint pencil marks. Check that
 Writing starts after the last detected text row. Pass `start_row=0` to fill earlier gaps. Text can fit on either side of a drawing. A table or diagram needs a clear patch of consecutive rows. If the content cannot fit, `write()` raises `ValueError`. See [formatting on partly written pages](docs/formatting.md#choose-an-input-format).
 
 ### Fill a worksheet
+
+Save a photo of your worksheet as `worksheet.jpg`. This example fills the first and third blanks. Adjust the numbers to match your preview.
 
 ```python
 from assignmentwriter.plugins import inspect_page
@@ -262,6 +281,50 @@ Pass `style="letter"`, `pen="gel"` or `speed="careful"` to `AssignmentConfigOpti
 
 [Compare papers and speeds](docs/guide.md#style-gallery)
 
+## Pen examples
+
+Each page uses one pen and one handwriting style, from the title to the last line. Open a thumbnail to see the strokes up close, or [view all six pages in a PDF](docs/assets/advanced-pens.pdf).
+
+|                                               Fountain pen                                                |                                               Ballpoint pen                                               |                                 Pencil                                  |
+| :-------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------: |
+| [![fountain pen with a highlighted answer](docs/assets/pen-fountain.webp)](docs/assets/pen-fountain.webp) | [![Nighblue ballpoint with a highlights](docs/assets/pen-ballpoint.webp)](docs/assets/pen-ballpoint.webp) | [![graphite](docs/assets/pen-pencil.webp)](docs/assets/pen-pencil.webp) |
+
+|                                   Marker                                   |                               Gel pen                               |                                    Brush pen                                    |
+| :------------------------------------------------------------------------: | :-----------------------------------------------------------------: | :-----------------------------------------------------------------------------: |
+| [![teal marker](docs/assets/pen-marker.webp)](docs/assets/pen-marker.webp) | [![violet gel](docs/assets/pen-gel.webp)](docs/assets/pen-gel.webp) | [![burnt orange brush](docs/assets/pen-brush.webp)](docs/assets/pen-brush.webp) |
+
+[Try all six pens on the included notebooks](docs/guide.md#formatted-pen-examples) · [Python source](examples/advanced_pens.py) · [Mix pens with inline formatting](docs/formatting.md#inline-pens)
+
+<details>
+<summary>Try the pencil on a wire-bound notebook</summary>
+
+Run this from the repository root with the [wire-bound notebook](examples/notebooks/wire.jpg). Use `heading_color` for the headings and `ink` for the body text. Pass [`AdditionalPenConfig`](docs/guide.md#advanced-pen-simulation) as `pen_config` to adjust pressure, ink flow and speed.
+
+```python
+from assignmentwriter import AdditionalPenConfig
+from assignmentwriter.plugins import render_notebook
+
+notes = """# **Pencil**
+
+## Shadows at noon
+9 am - 86 cm
+Noon - ~~42 cm~~ 24 cm
+3 pm - 73 cm
+
+Shortest shadow at __noon__.
+Check hourly tomorrow."""
+
+render_notebook(
+    "examples/notebooks/wire.jpg", notes,
+    style="scholar", pen="pencil", ink="graphite", heading_color="#3C354C",
+    pen_config=AdditionalPenConfig(pressure_gain=1.2, ink_flow=1.2, motion_speed=5.5),
+    start_row=0, x_height_ratio=0.22, min_spacing=0.95, stroke_width=2.65,
+    paper_surface="photo", enhance=False, seed=11,
+).save("shadows.png")
+```
+
+</details>
+
 ## Maths and diagrams
 
 |                       [Spring experiment](examples/science.md)                       |                          [Formula sheet](examples/notation.md)                           |
@@ -271,6 +334,8 @@ Pass `style="letter"`, `pen="gel"` or `speed="careful"` to `AssignmentConfigOpti
 [Maths notation and worked examples](docs/formatting.md#maths)
 
 ## Long documents
+
+Set `continuous_fatigue=True` to carry fatigue across page breaks. Use `max_fatigue` to raise or lower the ceiling and `fatigue_rate` to control how quickly you reach it. See [fatigue settings](docs/guide.md#word-spacing-and-fatigue) for a worked example.
 
 Use `preflight()` to check page breaks and `iter_pages()` to write one page at a time. This example uses the [rain journal](examples/field-notes.md).
 

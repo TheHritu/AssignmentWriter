@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "fine-nib",
+  "name": "Fine nib",
+  "model": "fountain",
+  "base_preset": "correspondence",
+  "width_scale": 1.08,
+  "tip": {
+    "shape": "ellipse",
+    "aspect_ratio": 1.9,
+    "angle_deg": 35,
+    "flex": 0.22
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 1.6,
+    "dwell_gain": 0.12
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 12,
+    "release_ms": 24
+  }
+}

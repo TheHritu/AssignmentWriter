@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "midnight",
+  "model": "gel",
+  "name": "Midnight",
+  "width_scale": 1.06,
+  "tip": {
+    "shape": "disc",
+    "angle_deg": 0,
+    "aspect_ratio": 1
+  },
+  "transfer": {
+    "flow": 1,
+    "capacity": 1,
+    "refill_per_s": 3.2,
+    "dwell_gain": 0.06
+  },
+  "response": {
+    "pressure_gain": 1,
+    "attack_ms": 5,
+    "release_ms": 9,
+    "downstroke": 0.1
+  }
+}

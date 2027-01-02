@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
@@ -13,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 from ._academic import DISPLAY, draw_blocks, equation_rows, notebook_blocks
 from ._ink import BLUE, Pen
 from ._patterns import (
+    Pattern,
     _margin,
     _red_pixels,
     aligned_grid,
@@ -24,6 +26,7 @@ from ._patterns import (
 from ._perspective import _edge_support, page_frame, rectify
 from ._worksheet import _cells, _field_layout, _join_dashes, _printed_fields, _runs
 from .notebook import _edge_samples, _landscape, _printed_edge
+from .pens.profiles import AdditionalPenConfig, profile_path
 from .photo_compositor import (
     _detect_line_grid,
     _eval_poly,
@@ -913,16 +916,51 @@ def _footer_rows(ink, levels, pitch):
             yield index
 
 
-def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes):
-    """Find writing space on one upright, perspective-corrected leaf."""
-    w, h = page.size
-    rgb = np.asarray(page)
-    gray = page.convert("L")
-    lum = np.asarray(gray, dtype=np.int16)
-    bg = np.asarray(
-        gray.filter(ImageFilter.GaussianBlur(max(4, min(w, h) * 0.012))), dtype=np.int16
-    )
-    contrast = bg - lum
+@dataclass
+class _Ruling:
+    """Measurements shared by field detection, margin fitting and ink protection."""
+
+    curves: list
+    pitch: float
+    grid: np.ndarray
+    levels: list
+    support: list
+    full_lines: bool
+    pattern: Optional[Pattern]
+    table: bool
+    borders: tuple
+
+    @property
+    def ruled(self):
+        """Whether the sheet has continuous notebook lines across the writing area."""
+        return (
+            self.full_lines
+            and not len(self.grid)
+            and len(self.curves) >= 4
+            and not self.table
+            and not self.pattern
+        )
+
+
+def _rule_support(contrast, curves, pitch):
+    """Measure the fraction of each fitted curve backed by visible printing."""
+    h, w = contrast.shape
+    xs = np.arange(w)
+
+    # Allow a little vertical error before the final trace near the binding.
+    radius = max(1, round(0.07 * pitch))
+    offsets = np.arange(-radius, radius + 1)[:, None]
+    support = []
+    for curve in curves:
+        y = np.rint(_eval_poly(curve, xs)).astype(int)
+        band = np.clip(y + offsets, 0, h - 1)
+        support.append(float((contrast[band, xs].max(axis=0) > 5).mean()))
+    return support
+
+
+def _detect_ruling(page, rgb, lum, contrast):
+    """Distinguish notebook rules from table borders and labelled answer lines."""
+    w = page.width
     pattern = paper_pattern(lum)
     if pattern:
         curves, pitch, grid = pattern.curves, pattern.pitch, pattern.columns
@@ -932,23 +970,10 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
         from .photo_compositor import _below_flap
 
         curves = _below_flap(lum, curves, pitch)
-    red = _red_pixels(rgb)
-    left = _margin(red)
-    opposite = _margin(red[:, ::-1])
-    margin = left[:2] if left else None
-    right_margin = (-opposite[0], w - 1 - opposite[1]) if opposite else None
     levels = [float(_eval_poly(c, w / 2)) for c in curves]
-    xs = np.arange(w)
-
-    def ruling_support(curve):
-        """Allow a little vertical error before the final trace near the binding."""
-        y = np.rint(_eval_poly(curve, xs)).astype(int)
-        radius = max(1, round(0.07 * pitch))
-        band = np.clip(y + np.arange(-radius, radius + 1)[:, None], 0, h - 1)
-        return float((contrast[band, xs].max(axis=0) > 5).mean())
-
-    support = [ruling_support(c) for c in curves]
+    support = _rule_support(contrast, curves, pitch)
     full_lines = bool(levels) and np.median(support) > 0.56
+
     # On unruled worksheets keep light grey print. Ruled pages require a
     # stronger contrast so that their own guide lines do not become fields.
     printed = (contrast > 53) & (lum < 166) if curves else (contrast > 19) & (lum < 235)
@@ -957,7 +982,7 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
     else:
         boxes, lines = _printed_fields(printed if len(grid) else _join_dashes(printed))
     borders = (None, None)
-    coverage = [line[2] for line in (left, opposite) if line]
+    coverage = []
     labelled = _labelled_lines(lines, contrast)
     if curves and len(labelled) >= 3 and not len(grid) and len(labelled) >= 0.6 * len(curves):
         lines = labelled
@@ -976,7 +1001,7 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
         )
         curves = _refine_rules(lum, curves, pitch, zip(start, end))
         levels = [float(_eval_poly(c, w / 2)) for c in curves]
-        support = [ruling_support(c) for c in curves]
+        support = _rule_support(contrast, curves, pitch)
         boxes, lines = _notebook_fields(boxes, lines, curves, pitch, borders)
     # Repeated table borders can fool the ruling interpolator into inventing
     # notebook rows across a worksheet. Count actual, connected frame edges.
@@ -985,8 +1010,15 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
     if not len(grid) and framed >= 3 and framed >= 0.5 * len(levels):
         curves, pitch, levels, full_lines = [], 0, [], False
         borders = (None, None)
-    if full_lines:
-        # Binding holes and shadows outside the ruled body cannot be fields.
+    ruling = _Ruling(curves, pitch, grid, levels, support, full_lines, pattern, table, borders)
+    return ruling, coverage, printed, boxes, lines
+
+
+def _answer_fields(ruling, printed, boxes, lines, lum):
+    """Keep answer spaces clear of binding holes, shadows and existing writing."""
+    h, w = lum.shape
+    pitch, levels = ruling.pitch, ruling.levels
+    if ruling.full_lines:
         boxes = [b for b in boxes if b[2] > 0.14 * w and b[0] < 0.86 * w]
         lines = [
             r
@@ -1000,8 +1032,8 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
                 or np.median(lum[r[3] + 1 : r[3] + 7, r[0] : r[2]]) > np.median(lum) * 0.65
             )
         ]
-    labels, fields, inferred = _field_layout(printed, boxes, lines, bool(len(grid)))
-    if curves and not table:
+    labels, fields, inferred = _field_layout(printed, boxes, lines, bool(len(ruling.grid)))
+    if ruling.curves and not ruling.table:
         # Binding loops and fragments of handwriting can form convincing
         # horizontal segments, but their interiors are not answer spaces.
         fields = [
@@ -1009,7 +1041,13 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
             for a, t, b, u in fields
             if b - a >= 0.18 * w and printed[t + 4 : u - 4, a + 4 : b - 4].mean() < 0.025
         ]
-    original_ink = _local_ink(gray, lum, contrast)
+    return boxes, labels, fields, inferred
+
+
+def _separate_ink(original_ink, ruling, contrast, lum):
+    """Remove the paper pattern and keep a copy of faint marks before cleanup."""
+    curves, pitch, grid, pattern = ruling.curves, ruling.pitch, ruling.grid, ruling.pattern
+    protected_ink = None
     ink = original_ink.copy()
     if pattern:
         if pattern.name == "grid" and aligned_grid(contrast, pattern):
@@ -1024,81 +1062,146 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
         _clean_paper(ink, contrast, lum)
     elif curves:
         _remove_rules(ink, contrast, curves, pitch, grid)
+    return ink, protected_ink
+
+
+def _fit_margins(ruling, rgb, contrast, margin, right_margin):
+    """Keep both the straight margin fits and the measured edge of every row."""
+    levels, pitch = ruling.levels, ruling.pitch
+    borders, grid, pattern = ruling.borders, ruling.grid, ruling.pattern
+    notes = None
+    if pattern and not len(grid):
+        borders = pattern_edges(rgb, pattern)
+    elif ruling.full_lines and not len(grid) and not ruling.table:
+        notes = _notes_column(contrast, levels, pitch)
+        if notes:
+            borders = (np.full(len(levels), notes[0]), borders[1])
+    paths = list(borders)
+    fits = [margin, right_margin]
+    for side, path in enumerate(paths):
+        if path is not None:
+            fits[side] = tuple(map(float, np.polyfit(levels, path, 1)))
+        elif fits[side] is not None:
+            slope, intercept = fits[side]
+            paths[side] = slope * np.array(levels) + intercept
+    return tuple(paths), fits, notes
+
+
+def _reserved_rows(lines, rgb, notes, borders):
+    """Exclude headers, summary boxes and the outer edges of a printed grid."""
+    h, w = rgb.shape[:2]
+    curves, pitch, levels = lines.curves, lines.pitch, lines.levels
+    reserved = _frame_rows(rgb, curves, pitch) if lines.ruled else set()
+    if lines.ruled:
+        if notes:
+            reserved.update(range(notes[1] + 1, len(curves)))
+        # A labelled header spans both leaves in some spiral notebooks.
+        if borders[0] is not None and np.median(borders[0]) > 0.26 * w and len(curves) > 15:
+            reserved.update(i for i, y in enumerate(levels[:2]) if y < 0.09 * h)
+    if lines.pattern and len(lines.grid):
+        # The outermost row can be the physical edge of the book.
+        reserved.update((0, len(curves) - 1))
+    return reserved
+
+
+def _header_box(lines, ink, borders, fits, reserved):
+    """Return a header rectangle that clears the first writable row, if present."""
+    h, w = ink.shape
+    curves, pitch, levels = lines.curves, lines.pitch, lines.levels
+    upper = round(max(0, min(h * 0.25, levels[0] - 0.86 * pitch)))
+    header = ink[:upper, w // 5 : 4 * w // 5]
+    if 0 not in reserved and (upper <= 10 or (header.mean(axis=1) > 0.01).sum() <= 0.25 * pitch):
+        return None
+
+    a, b, top = 0, w, 0
+    has_borders = all(path is not None for path in borders)
+    if 0 in reserved or has_borders:
+        upper = round(levels[0])
+    if has_borders:
+        a, b = round(borders[0][0]), round(borders[1][0])
+        frame = np.flatnonzero(header.mean(axis=1) > 0.12)
+        frame = frame[frame > 0.1 * pitch]
+        if len(frame):
+            top = int(frame[0])
+    if lines.ruled and (0 in reserved or None in fits):
+        # A flat header box must not cut into a rising first row.
+        body = np.arange(w)[max(a, w // 12) : min(b, 9 * w // 10)]
+        first = curves[1 if 0 in reserved else 0]
+        upper = min(upper, round(np.min(_eval_poly(first, body)) - 0.82 * pitch))
+    if upper > top:
+        return (a, top, b, upper)
+    return None
+
+
+def _mask_outside_sheet(ink, lines, borders, reserved):
+    """Clear the surrounding desk, facing page and printed header from the ink mask."""
+    h, w = ink.shape
+    xs = np.arange(w)
+    levels, curves, pitch = lines.levels, lines.curves, lines.pitch
+    for side, path in enumerate(borders):
+        if path is None:
+            continue
+        boundary = np.interp(np.arange(h), levels, path)[:, None]
+        ink[xs < boundary if side == 0 else xs > boundary] = False
+    # Keep the page number and date above the first writing band,
+    # following the shape of the top rule on a curled page.
+    top = _eval_poly(curves[0], xs)
+    if 0 in reserved:
+        ink[np.arange(h)[:, None] < top + 0.17 * pitch] = False
+    if len(curves) - 1 in reserved:
+        bottom = _eval_poly(curves[-1], xs)
+        ink[np.arange(h)[:, None] > bottom - 0.17 * pitch] = False
+
+
+def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes):
+    """Find writing space on one upright, perspective-corrected leaf."""
+    w, h = page.size
+    rgb = np.asarray(page)
+    gray = page.convert("L")
+    lum = np.asarray(gray, dtype=np.int16)
+    bg = np.asarray(
+        gray.filter(ImageFilter.GaussianBlur(max(4, min(w, h) * 0.012))), dtype=np.int16
+    )
+    contrast = bg - lum
+    lines, coverage, printed, boxes, blanks = _detect_ruling(page, rgb, lum, contrast)
+    boxes, labels, fields, inferred = _answer_fields(lines, printed, boxes, blanks, lum)
+    original_ink = _local_ink(gray, lum, contrast)
+    ink, protected_ink = _separate_ink(original_ink, lines, contrast, lum)
+
+    red = _red_pixels(rgb)
+    left = _margin(red)
+    opposite = _margin(red[:, ::-1])
+    margin = left[:2] if left else None
+    right_margin = (-opposite[0], w - 1 - opposite[1]) if opposite else None
+    if not coverage:
+        coverage = [line[2] for line in (left, opposite) if line]
+    pitch = lines.pitch
+    borders = lines.borders
     if pitch:
-        # Keep the public line fits for callers, but follow each measured
-        # intersection when placing text and drawing the preview.
-        notes = None
-        if pattern and not len(grid):
-            borders = pattern_edges(rgb, pattern)
-        elif full_lines and not len(grid) and not table:
-            notes = _notes_column(contrast, levels, pitch)
-            if notes:
-                borders = (np.full(len(levels), notes[0]), borders[1])
-        paths = list(borders)
-        fits = [margin, right_margin]
-        for side, path in enumerate(paths):
-            if path is not None:
-                fits[side] = tuple(map(float, np.polyfit(levels, path, 1)))
-            elif fits[side] is not None:
-                slope, intercept = fits[side]
-                paths[side] = slope * np.array(levels) + intercept
+        borders, fits, notes = _fit_margins(lines, rgb, contrast, margin, right_margin)
         margin, right_margin = fits
-        borders = tuple(paths)
-        ruled = full_lines and not len(grid) and len(curves) >= 4 and not table and not pattern
-        reserved = _frame_rows(rgb, curves, pitch) if ruled else set()
-        if ruled:
-            if notes:
-                reserved.update(range(notes[1] + 1, len(curves)))
-            # A labelled header spans both leaves in some spiral notebooks.
-            if borders[0] is not None and np.median(borders[0]) > 0.26 * w and len(curves) > 15:
-                reserved.update(i for i, y in enumerate(levels[:2]) if y < 0.09 * h)
-        if pattern and len(grid):
-            # The outermost row can be the physical edge of the book.
-            reserved.update((0, len(curves) - 1))
-        upper = round(max(0, min(h * 0.25, levels[0] - 0.86 * pitch)))
-        header = ink[:upper, w // 5 : 4 * w // 5]
-        if 0 in reserved or (upper > 10 and (header.mean(axis=1) > 0.01).sum() > 0.25 * pitch):
-            a, b, top = 0, w, 0
-            if 0 in reserved:
-                upper = round(levels[0])
-            if all(path is not None for path in borders):
-                upper = round(levels[0])
-                a, b = round(borders[0][0]), round(borders[1][0])
-                frame = np.flatnonzero(header.mean(axis=1) > 0.12)
-                frame = frame[frame > 0.1 * pitch]
-                if len(frame):
-                    top = int(frame[0])
-            if ruled and (0 in reserved or None in fits):
-                # A flat header box must not cut into a rising first row.
-                body = xs[max(a, w // 12) : min(b, 9 * w // 10)]
-                first = curves[1 if 0 in reserved else 0]
-                upper = min(upper, round(np.min(_eval_poly(first, body)) - 0.82 * pitch))
-            if upper > top:
-                labels["header_area"] = [(a, top, b, upper)]
-        if ruled:
-            # A neighbouring leaf or the tabletop can cover a large part
-            # of the frame. Keep it out of the diagram and text classifier.
-            for side, path in enumerate(borders):
-                if path is None:
-                    continue
-                boundary = np.interp(np.arange(h), levels, path)[:, None]
-                ink[xs < boundary if side == 0 else xs > boundary] = False
-            # Keep the page number and date above the first writing band,
-            # following the shape of the top rule on a curled page.
-            top = _eval_poly(curves[0], xs)
-            if 0 in reserved:
-                ink[np.arange(h)[:, None] < top + 0.17 * pitch] = False
-            if len(curves) - 1 in reserved:
-                bottom = _eval_poly(curves[-1], xs)
-                ink[np.arange(h)[:, None] > bottom - 0.17 * pitch] = False
+        reserved = _reserved_rows(lines, rgb, notes, borders)
+        header = _header_box(lines, ink, borders, fits, reserved)
+        if header:
+            labels["header_area"] = [header]
+        if lines.ruled:
+            _mask_outside_sheet(ink, lines, borders, reserved)
             protected_ink = ink.copy()
             _clean_paper(ink, contrast, lum)
-        reserved.update(_footer_rows(ink, levels, pitch))
+        reserved.update(_footer_rows(ink, lines.levels, pitch))
         label_boxes = [box for regions in labels.values() for box in regions]
         spaces, occupied, protected, next_row = _spaces(
-            page, curves, pitch, grid, ink, borders, boxes + label_boxes, manual, reserved
+            page,
+            lines.curves,
+            pitch,
+            lines.grid,
+            ink,
+            borders,
+            boxes + label_boxes,
+            manual,
+            reserved,
         )
-        if pattern or ruled:
+        if protected_ink is not None:
             # Faint marks can be too weak to split a row but still need to
             # survive the final compositing pass.
             protected |= protected_ink
@@ -1112,22 +1215,22 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
     if answer_boxes is not None:
         fields = _rectangles(answer_boxes, page.size)
     analysis = PageAnalysis(
-        page,
-        detected,
-        curves,
-        pitch,
-        grid,
-        margin,
-        labels,
-        occupied,
-        spaces,
-        fields,
-        next_row,
-        protected,
-        original_ink,
-        manual,
-        source,
-        right_margin,
+        image=page,
+        corners=detected,
+        curves=lines.curves,
+        pitch=pitch,
+        columns=lines.grid,
+        margin=margin,
+        labels=labels,
+        occupied_rows=occupied,
+        spaces=spaces,
+        fields=fields,
+        next_row=next_row,
+        _protected=protected,
+        _ink=original_ink,
+        _exclude=manual,
+        _sources=source,
+        right_margin=right_margin,
         _borders=borders,
     )
     if coverage:
@@ -1139,7 +1242,7 @@ def _inspect_sheet(page, detected, edge, auto_crop, manual, source, answer_boxes
     _quality(
         analysis,
         edge,
-        support if curves else [],
+        lines.support if lines.curves else [],
         faint,
         inferred,
         printed,
@@ -1252,17 +1355,16 @@ class PageAnalysis:
         return page
 
     def _result(self, layer, records, pen):
-        """Return a page result with layer textured by pen and line records attached."""
+        """Composite the finished strokes and attach the searchable line records."""
         from . import AssignmentResult
-        from ._motion import texture
-
-        # Modulate only existing ink. Blurring the layer here could put
-        # pigment back on protected notes or outside a worksheet field.
-        texture(layer, pen.engine.opts.pen, pen.rng)
 
         output = Image.alpha_composite(self.image.convert("RGBA"), layer).convert("RGB")
         output.info["assignmentwriter_lines"] = records
-        return AssignmentResult([output], sources=self._sources)
+        sources = list(self._sources)
+        profile = profile_path(pen.engine.opts.pen_config)
+        if profile is not None:
+            sources.append(profile)
+        return AssignmentResult([output], sources=sources)
 
     def _place_drawing(self, drawing, layer, spaces, offset, source):
         """Place drawing on layer in consecutive free spaces starting at offset.
@@ -1326,7 +1428,19 @@ class PageAnalysis:
             return offset, (x, y + height, width, scale * 16, source)
         raise ValueError("No clear area for this display. Shorten it or use another sheet.")
 
-    def write(self, text, *, style="neat", seed=42, start_row=None, ink=BLUE):
+    def write(
+        self,
+        text,
+        *,
+        style="neat",
+        seed=42,
+        start_row=None,
+        ink=BLUE,
+        pen=None,
+        stroke_width=None,
+        pen_config: Optional[AdditionalPenConfig] = None,
+        paper_surface: Optional[str] = None,
+    ):
         """Continue writing on the inspected sheet without covering existing marks.
 
         Args:
@@ -1335,6 +1449,10 @@ class PageAnalysis:
             seed: Non-negative integer controlling pen variation.
             start_row: Zero-based row to try first. The default follows existing notes.
             ink: Text colour as a name, hex string or RGB tuple.
+            pen: Pen name. Defaults to ballpoint or the model in the profile.
+            stroke_width: Base stroke width in pixels.
+            pen_config: Optional AdditionalPenConfig with overrides for the pen.
+            paper_surface: "notebook" (default), "smooth", "absorbent", "toothy" or "photo".
 
         Returns:
             An AssignmentResult containing one annotated copy of the page.
@@ -1350,7 +1468,14 @@ class PageAnalysis:
             start_row = self.next_row
         if type(start_row) is not int or start_row < 0:
             raise ValueError("start_row must be non-negative.")
-        pen = Pen(style, seed)
+        pen = Pen(
+            style,
+            seed,
+            pen=pen,
+            stroke_width=stroke_width,
+            pen_config=pen_config,
+            paper_surface=paper_surface,
+        )
         color = _resolve_ink(ink) or BLUE
         gap = self.pitch
         pen.engine.opts.line_spacing = gap
@@ -1467,23 +1592,41 @@ class PageAnalysis:
         # A final pixel-level guard protects small marks even at letter overhangs.
         alpha = np.asarray(layer.getchannel("A")).copy()
         blocked = self._protected
-        if not np.any(alpha > 45) or np.sum(alpha[blocked] > 45) > 0.045 * max(
-            1, np.sum(alpha > 45)
-        ):
+        # A light ink can be translucent even at the centre of a stroke.
+        # Judge the overlap against its own visible marks, then mask every
+        # protected pixel, including the faint edges.
+        strokes = alpha > min(45, int(alpha.max()) * 0.25)
+        total = np.count_nonzero(strokes)
+        if not total or np.count_nonzero(strokes[blocked]) > 0.045 * total:
             raise ValueError("Writing would cross existing ink. Review the preview and exclusions.")
         alpha[blocked] = 0
         layer.putalpha(Image.fromarray(alpha))
         return self._result(layer, records, pen)
 
-    def fill(self, answers, *, style="neat", ink=BLUE, seed=42):
+    def fill(
+        self,
+        answers,
+        *,
+        style="neat",
+        ink=BLUE,
+        seed=42,
+        pen=None,
+        stroke_width=None,
+        pen_config: Optional[AdditionalPenConfig] = None,
+        paper_surface: Optional[str] = None,
+    ):
         """Write the supplied answers into the numbered worksheet fields.
 
         Args:
             answers: One entry per field or a mapping from one-based field numbers
                 to answers. None and omitted mapping keys leave fields untouched.
             style: Handwriting name for the answers.
-            ink: Text colour as a name, hex string or RGB tuple.
             seed: Non-negative integer for repeatable variations.
+            ink: Text colour as a name, hex string or RGB tuple.
+            pen: Pen name. Defaults to ballpoint or the model in the profile.
+            stroke_width: Base stroke width in pixels.
+            pen_config: Optional AdditionalPenConfig with overrides for the pen.
+            paper_surface: "notebook" (default), "smooth", "absorbent", "toothy" or "photo".
 
         Returns:
             An AssignmentResult containing the completed copy of the sheet.
@@ -1505,7 +1648,14 @@ class PageAnalysis:
             raise ValueError(
                 f"Detected {len(self.fields)} fields. Check the numbered preview and supply one answer per field."
             )
-        pen = Pen(style, seed)
+        pen = Pen(
+            style,
+            seed,
+            pen=pen,
+            stroke_width=stroke_width,
+            pen_config=pen_config,
+            paper_surface=paper_surface,
+        )
         color = _resolve_ink(ink) or BLUE
         layer = Image.new("RGBA", self.image.size)
         records = []

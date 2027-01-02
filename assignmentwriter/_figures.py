@@ -47,7 +47,6 @@ class Box:
         rng controlling small variations in the pen strokes.
         """
         from ._markup import TextStyle
-        from ._motion import pen_line
 
         opts = engine.opts
         ss = opts.supersample
@@ -70,14 +69,11 @@ class Box:
                 )
                 continue
             points = np.asarray(part, float) * z + [ox, oy]
-            pen_line(
-                draw,
-                points * ss,
-                ink,
-                max(1.0, opts.stroke_width * ss * 0.91 * (z / opts.x_height) ** 0.4),
-                rng,
-                opts.pen,
-                alpha=237,
+            # Formula rules and diagram geometry have exact endpoints.
+            draw.line(
+                list(map(tuple, points * ss)),
+                fill=(*ink, 237),
+                width=max(1, round(opts.stroke_width * ss * 0.91 * (z / opts.x_height) ** 0.4)),
             )
 
 

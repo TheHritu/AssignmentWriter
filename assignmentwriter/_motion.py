@@ -6,14 +6,9 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image
 
-PENS = {
-    "ballpoint": (1.0, 1.0),
-    "gel": (1.14, 1.1),
-    "fountain": (1.07, 1.05),
-    "pencil": (0.94, 0.83),
-}
+from .pens.profiles import MODELS
+
 SPEEDS = {"careful": -0.95, "normal": 0.0, "rushed": 1.0}
 
 
@@ -61,22 +56,28 @@ def validate_hand(
     *,
     starting_fatigue=0.0,
     fatigue_rate=1.0,
+    max_fatigue=1.0,
+    continuous_fatigue=False,
     min_spacing=None,
     max_spacing=None,
     randomize_space=False,
 ):
     """Check pen settings before a document is measured or a photograph is opened."""
-    if pen not in PENS or speed not in SPEEDS:
-        raise ValueError(f"Choose a pen from {list(PENS)} and a speed from {list(SPEEDS)}.")
-    for name, value in (("fatigue", fatigue), ("starting_fatigue", starting_fatigue)):
-        if type(value) not in (int, float) or not 0 <= value <= 1:
-            raise ValueError(f"{name} must be in the range 0 to 1.")
-    if (
-        type(fatigue_rate) not in (int, float)
-        or not math.isfinite(fatigue_rate)
-        or fatigue_rate < 0
+    if pen not in MODELS or speed not in SPEEDS:
+        raise ValueError(f"Choose a pen from {list(MODELS)} and a speed from {list(SPEEDS)}.")
+    if type(fatigue) not in (int, float) or not 0 <= fatigue <= 1:
+        raise ValueError("fatigue must be in the range 0 to 1.")
+    for name, value in (
+        ("starting_fatigue", starting_fatigue),
+        ("max_fatigue", max_fatigue),
+        ("fatigue_rate", fatigue_rate),
     ):
-        raise ValueError("fatigue_rate must be finite and non-negative.")
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and non-negative.")
+    if starting_fatigue > max_fatigue:
+        raise ValueError("starting_fatigue cannot exceed max_fatigue.")
+    if not isinstance(continuous_fatigue, bool):
+        raise ValueError("continuous_fatigue must be a boolean.")
     if not isinstance(randomize_space, bool):
         raise ValueError("randomize_space must be a boolean.")
     for name, value in (("min_spacing", min_spacing), ("max_spacing", max_spacing)):
@@ -88,27 +89,13 @@ def validate_hand(
         raise ValueError("min_spacing cannot exceed max_spacing.")
 
 
-def fatigue_at(options, row, capacity):
-    """Return fatigue at this row, counting from the first usable row on each sheet."""
+def fatigue_at(options, row, capacity, *, previous_fatigue=None):
+    """Return the capped level at a row, using the previous sheet's final level if enabled."""
+    start = options.starting_fatigue
+    if options.continuous_fatigue and previous_fatigue is not None:
+        start = previous_fatigue
     change = options.fatigue * row / capacity
-    return min(1.0, options.starting_fatigue + change * options.fatigue_rate)
-
-
-def texture(image, pen, rng):
-    """Add grain to inked pixels of image in place, using the selected pen and rng."""
-    if pen == "gel":
-        return
-    alpha = image.getchannel("A")
-    bounds = alpha.getbbox()
-    if not bounds:
-        return
-    pixels = np.array(alpha.crop(bounds))
-    active = pixels > 0
-    amount = {"pencil": 0.26, "ballpoint": 0.075, "fountain": 0.04}[pen]
-    pressure = rng.normal(PENS[pen][1], amount, active.sum())
-    pixels[active] = np.clip(pixels[active] * pressure, 0, 255)
-    alpha.paste(Image.fromarray(pixels), bounds)
-    image.putalpha(alpha)
+    return min(options.max_fatigue, start + change * options.fatigue_rate)
 
 
 def contextual_shape(points, ch, word, index, speed, rng):
@@ -193,7 +180,7 @@ class Movement:
         return self.lean + self.page_lean, 1 + self.pressure + self.page_pressure, self.lift
 
 
-def pen_line(draw, points, color, width, rng, pen="ballpoint", alpha=223):
+def pen_line(draw, points, color, width, rng, pen="ballpoint", alpha=223, *, role="freehand"):
     """Draw through points on draw with the given color, width and alpha.
 
     The pen and rng control small deviations between fixed vertices.
@@ -211,7 +198,9 @@ def pen_line(draw, points, color, width, rng, pen="ballpoint", alpha=223):
             for t in np.linspace(0.1, 0.9, 9):
                 path.append(start + delta * t + normal * bend * 4 * t * (1 - t))
         path.append(b)
-    _draw_variable_width_stroke(draw, np.asarray(path), color, alpha, width, rng, pen=pen)
+    _draw_variable_width_stroke(
+        draw, np.asarray(path), color, alpha, width, rng, pen=pen, role=role
+    )
 
 
 def freehand(draw, points, color, width, rng, pen="ballpoint", *, anchors=None, overrun=False):

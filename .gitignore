@@ -25,6 +25,7 @@ x.py
 /x.jpg
 /y.jpg
 /z.jpg
+/image.png
 /.github/workflows
 /rootshit
 
@@ -82,3 +83,4 @@ signoff-cover/
 /tests/
 /test/
 /tools/
+/APS.zip

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple, Union
 
@@ -26,6 +26,8 @@ from ._validation import UnsupportedCharacterWarning, validate_dimensions, valid
 from ._version import __version__
 from .diagnostics import PreflightReport
 from .notebook import NotebookLayout, layout_for
+from .pens.profiles import AdditionalPenConfig, profile_path
+from .pens.profiles import resolve as resolve_pen
 
 RGB = Tuple[int, int, int]
 
@@ -133,13 +135,19 @@ class AssignmentConfigOptions:
         date: Optional date to write on essay paper.
         seed: Non-negative integer that makes variations repeatable.
         speed: Writing pace, from "careful" through "normal" to "rushed".
-        pen: Stroke texture, such as "ballpoint", "gel", "fountain" or "pencil".
+        pen: Pen model. The default is ballpoint unless the profile specifies a model.
+        pen_config: Optional AdditionalPenConfig for a profile, nib, pressure and motion.
+        paper_surface: Use "notebook" (default) for ordinary paper, "smooth" for crisp
+            edges, "absorbent" for more spread, "toothy" for grain or "photo" to
+            sample the page texture. This leaves the page layout unchanged.
         fatigue: Strength of the gradual change in handwriting, from 0 to 1.
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
     """
 
     text: Optional[str] = None
@@ -161,13 +169,17 @@ class AssignmentConfigOptions:
     date: Optional[str] = None
     seed: int = 42
     speed: str = "normal"
-    pen: str = "ballpoint"
+    pen: Optional[str] = None
     fatigue: float = 0.35
     min_spacing: Optional[float] = None
     max_spacing: Optional[float] = None
     randomize_space: bool = False
     starting_fatigue: float = 0.0
     fatigue_rate: float = 1.0
+    max_fatigue: float = 1.0
+    continuous_fatigue: bool = False
+    pen_config: Optional[AdditionalPenConfig] = None
+    paper_surface: Optional[str] = None
 
     def __post_init__(self) -> None:
         """Validate the document settings and fill in the default paper for the chosen style."""
@@ -178,6 +190,10 @@ class AssignmentConfigOptions:
         if self.fmt not in ("auto", "plain", "markdown", "html"):
             raise ValueError("Choose auto, plain, markdown or html as the input format.")
         validate_seed(self.seed)
+        settings = resolve_pen(
+            self.pen, pen_config=self.pen_config, paper_surface=self.paper_surface, seed=self.seed
+        )
+        self.pen = settings.profile.model
         validate_hand(
             self.pen,
             self.speed,
@@ -187,6 +203,8 @@ class AssignmentConfigOptions:
             randomize_space=self.randomize_space,
             starting_fatigue=self.starting_fatigue,
             fatigue_rate=self.fatigue_rate,
+            max_fatigue=self.max_fatigue,
+            continuous_fatigue=self.continuous_fatigue,
         )
         validate_dimensions(
             x_height=self.x_height, stroke_width=self.stroke_width, line_spacing=self.line_spacing
@@ -320,7 +338,8 @@ class Assignment:
 
         Use this when you need page indexing or several exports of the same images.
         """
-        sources = [self.config.file] if self.config.file is not None else []
+        inputs = (self.config.file, profile_path(self.config.pen_config))
+        sources = [path for path in inputs if path is not None]
         return AssignmentResult(
             list(self.iter_pages()),
             dpi=self._get_engine_module().RenderOptions.pdf_dpi,
@@ -357,7 +376,10 @@ class Assignment:
             essay=essay,
             date=self.config.date if essay else None,
         )
-        return report(rows, [capacity])
+        from .pens.adapters import risk
+
+        pages, issues = report(rows, [capacity])
+        return pages, issues + risk(engine)
 
     def _prepare(self):
         """Return the configured engine, document text and paper name for this render."""
@@ -397,6 +419,11 @@ class Assignment:
             randomize_space=config.randomize_space,
             starting_fatigue=config.starting_fatigue,
             fatigue_rate=config.fatigue_rate,
+            max_fatigue=config.max_fatigue,
+            continuous_fatigue=config.continuous_fatigue,
+            width_is_explicit=config.stroke_width is not None,
+            pen_config=config.pen_config,
+            paper_surface=config.paper_surface,
             **overrides,
         )
         return module.HandwritingEngine(options), text, paper
@@ -461,14 +488,18 @@ def write_on_photo(
     enhance: bool = True,
     seed: int = 77,
     speed: str = "normal",
-    pen: str = "ballpoint",
+    pen: Optional[str] = None,
     fatigue: float = 0.35,
     min_spacing: Optional[float] = None,
     max_spacing: Optional[float] = None,
     randomize_space: bool = False,
     starting_fatigue: float = 0.0,
     fatigue_rate: float = 1.0,
+    max_fatigue: float = 1.0,
+    continuous_fatigue: bool = False,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
     overwrite: bool = True,
 ) -> Path:
     """Write a single notebook page and return the saved image path.
@@ -487,13 +518,19 @@ def write_on_photo(
         enhance: Adjust contrast and lighting before adding ink.
         seed: Non-negative integer for repeatable handwriting.
         speed: Writing pace ("careful", "normal" or "rushed").
-        pen: Stroke texture ("ballpoint", "gel", "fountain" or "pencil").
+        pen: Pen model. The default is ballpoint unless the profile specifies a model.
+        pen_config: Optional AdditionalPenConfig for a profile, nib, pressure and motion.
+        paper_surface: Use "notebook" (default) for ordinary paper, "smooth" for crisp
+            edges, "absorbent" for more spread, "toothy" for grain or "photo" to
+            sample the page texture. This leaves the page layout unchanged.
         fatigue: Amount of gradual variation down the page, from 0 to 1.
         min_spacing: Minimum word spacing in x-heights. Omit both bounds for the usual hand.
         max_spacing: Maximum spacing. A single bound sets a fixed gap.
         randomize_space: Vary the gap between words within the specified range.
-        starting_fatigue: Fatigue on the first row of each page, from 0 to 1.
+        starting_fatigue: Initial fatigue, between zero and max_fatigue.
         fatigue_rate: Multiplier for the change down a page. Zero holds fatigue constant.
+        max_fatigue: Non-negative fatigue limit. Defaults to 1 and can be raised.
+        continuous_fatigue: Carry the last row's fatigue into the next page.
         layout: A NotebookLayout or a saved layout path. Omit for automatic guides.
         overwrite: If False, refuse to replace an existing output.
 
@@ -505,10 +542,10 @@ def write_on_photo(
     """
     if any(
         Path(p).resolve() == Path(out_path).resolve()
-        for p in (photo_path, layout)
+        for p in (photo_path, layout, profile_path(pen_config))
         if isinstance(p, (str, Path))
     ):
-        raise ValueError("Choose a different output path to preserve your notebook photo.")
+        raise ValueError("Choose a different output path to preserve your input files.")
     pages = _photo_pages(
         photo_path,
         text,
@@ -530,6 +567,10 @@ def write_on_photo(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
         layout=layout,
     )
     return photo_compositor._save_first_page(pages, str(out_path), overwrite=overwrite)
@@ -550,22 +591,28 @@ def _photo_pages(
     enhance: bool = True,
     seed: int = 77,
     speed: str = "normal",
-    pen: str = "ballpoint",
+    pen: Optional[str] = None,
     fatigue: float = 0.35,
     min_spacing: Optional[float] = None,
     max_spacing: Optional[float] = None,
     randomize_space: bool = False,
     starting_fatigue: float = 0.0,
     fatigue_rate: float = 1.0,
+    max_fatigue: float = 1.0,
+    continuous_fatigue: bool = False,
     layout: Optional[Union[str, Path, NotebookLayout]] = None,
+    pen_config: Optional[AdditionalPenConfig] = None,
+    paper_surface: Optional[str] = None,
     preflight: Optional[PreflightReport] = None,
 ) -> Iterator[Image.Image]:
     """Build a photo renderer for photo_path and text, or plan its rows.
 
     The style, ink, heading_color and accent_color select the hand and colours.
     x_height_ratio and stroke_width set the pen scale. start_row overrides
-    layout, and enhance adjusts the background. seed, speed, pen and fatigue
-    control the strokes. single_page warns on overflow. Pass a preflight report
+    layout, and enhance adjusts the background. seed, speed, pen, pen_config
+    and fatigue control the strokes. paper_surface accepts "notebook" (default),
+    "smooth", "absorbent", "toothy" and "photo".
+    single_page warns on overflow. Pass a preflight report
     to collect measurements through an empty iterator instead of yielding images.
     """
     validate_seed(seed)
@@ -573,6 +620,11 @@ def _photo_pages(
     if not geometry_only and (not isinstance(text, str) or not text.strip()):
         raise ValueError("Provide some text to write on the notebook.")
     layout = layout_for(layout, start_row)
+    settings = resolve_pen(pen, pen_config=pen_config, paper_surface=paper_surface, seed=seed)
+    pen = settings.profile.model
+    if pen_config is not None and pen_config.pen_profile is not None:
+        # Keep one profile for the entire render, even if the file changes between pages.
+        pen_config = replace(pen_config, pen_profile=settings.profile)
     validate_hand(
         pen,
         speed,
@@ -582,6 +634,8 @@ def _photo_pages(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
     )
     validate_dimensions(x_height_ratio=x_height_ratio, stroke_width=stroke_width)
     if not isinstance(style, str):
@@ -601,7 +655,12 @@ def _photo_pages(
         randomize_space=randomize_space,
         starting_fatigue=starting_fatigue,
         fatigue_rate=fatigue_rate,
+        max_fatigue=max_fatigue,
+        continuous_fatigue=continuous_fatigue,
         preflight=preflight,
+        width_is_explicit=stroke_width is not None,
+        pen_config=pen_config,
+        paper_surface=paper_surface,
     )
 
     # Essay headings inherit the body ink and the essay renderer handles spacing.
@@ -633,6 +692,7 @@ def _photo_pages(
 
 __all__ = [
     "__version__",
+    "AdditionalPenConfig",
     "NotebookLayout",
     "PreflightReport",
     "Assignment",

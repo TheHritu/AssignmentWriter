@@ -240,7 +240,14 @@ def derivation(lines, pen):
 
 def illustrations(engine, raw, index):
     """Yield figures for raw markup in the engine's hand, offsetting its seed by index."""
-    pen = Pen("essay" if engine.hand == "ruled" else engine.hand, engine.opts.seed + index)
+    pen = Pen(
+        "essay" if engine.hand == "ruled" else engine.hand,
+        engine.opts.seed + index,
+        pen=engine.opts.pen,
+        stroke_width=engine.opts.stroke_width * engine.pen_settings.scale,
+        pen_config=engine.opts.pen_config,
+        paper_surface=engine.opts.paper_surface,
+    )
     for layer, source in draw_blocks(pen, raw):
         figure = Illustration(layer)
         figure.source = source

@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from ._letterforms import PAIR_SPACE
-from ._motion import PENS
 from ._ruled import Glyph, RuledEngine
 from .engine_neat import CURSIVE_GLYPHS as _symbols
 
@@ -119,7 +118,7 @@ def _curve(p, step):
     return np.concatenate((xy, p[-1:]))
 
 
-def _paint(draw, points, color, width, ss, rng, tremor, opacity, pressure):
+def _paint(draw, points, color, width, ss, rng, tremor, opacity, pressure, *, contact=None):
     """Lay down round pen impressions. Downstrokes are heavier than returns."""
     p = np.asarray(points, dtype=float)
     if len(p) == 1:
@@ -145,6 +144,12 @@ def _paint(draw, points, color, width, ss, rng, tremor, opacity, pressure):
     if tremor:
         path[:, 0] += smooth_noise(tremor)
         path[:, 1] += smooth_noise(tremor)
+    if contact is not None:
+        # These two hands work in page pixels. Capture the fitted curve before
+        # supersampling so notebook warping and pen widths use the same units.
+        capture, role, owners = contact
+        capture.emit(path, color, width, opacity, role, owners=tuple(owners))
+        return
     load += pressure.down * dxy[:, 1] / np.maximum(0.01, distance)
     load *= 1 - pressure.taper * np.exp(-np.minimum(s, s[-1] - s) / max(0.3, width))
     radius = np.maximum(0.36, (width * load * ss - 0.83) * 0.5)
@@ -293,19 +298,23 @@ class PenPathEngine(RuledEngine):
         supersample = max(1, min(3, opts.supersample))
         ink = style.color or ink_rgb
         x_height = opts.x_height * scale_mult
-        weight, density = PENS[opts.pen]
+        capture = getattr(draw._image, "_aw_capture", None)
         if precise:
             stroke_mult = min(stroke_mult, scale_mult**0.5)
-        pressure = opts.stroke_width * stroke_mult * weight * (1.22 if style.bold else 1.0)
+        pressure = opts.stroke_width * stroke_mult * (1.22 if style.bold else 1.0)
         tremor = (
             x_height * opts.tremor_amplitude * 0.63 if opts.enable_tremor and not precise else 0.0
         )
-        variation = 0.0 if precise else 1 + self.pace * 0.24 + self.fatigue * 0.22
+        variation = 0.0 if precise else 1 + self.pace * 0.24 + self._fatigue_effect * 0.22
         drift = variation if opts.enable_drift else 0.0
         groups = self.groups(word)
         gaps = self._pen_lifts(groups)
         advances = np.asarray(self._units(groups))
         body_width = float(advances.sum()) * x_height
+        end = start_x + body_width + sum(gaps) * x_height
+        if capture:
+            capture.word(groups, start_x, baseline_y, end - start_x)
+            contacts, delayed_contacts = [], []
         # Vary spacing inside a word without moving the next word or the right margin.
         if len(groups) > 1 and opts.enable_speed_variation and not precise:
             factors = rng.normal(1, self.spacing_jitter * variation, len(groups))
@@ -355,6 +364,9 @@ class PenPathEngine(RuledEngine):
                 points = list(zip(xx.tolist(), yy.tolist()))
                 if delayed:
                     delayed_strokes.append(points)
+                    if capture:
+                        role = "dot" if key in ("i", "j") else "crossbar"
+                        delayed_contacts.append((capture, role, [capture.owners[i]]))
                 elif (
                     j == 0
                     and previous
@@ -365,8 +377,13 @@ class PenPathEngine(RuledEngine):
                     and (precise or not opts.enable_pen_lifts or rng.random() < self.join_rate)
                 ):
                     self._join(strokes[-1], points, x_height)
+                    if capture:
+                        contacts[-1][2].append(capture.owners[i])
                 else:
                     strokes.append(points)
+                    if capture:
+                        role = "tap" if len(points) == 1 else "run"
+                        contacts.append((capture, role, [capture.owners[i]]))
             previous = glyph
             x += (advance + gaps[i]) * x_height
 
@@ -374,7 +391,9 @@ class PenPathEngine(RuledEngine):
         if not precise and paths:
             paths = _fit_between_lines(paths, baseline, x_height, pitch)
         width = pressure * rng.uniform(*self.weight_range)
-        for points in paths:
+        if capture:
+            contacts.extend(delayed_contacts)
+        for index, points in enumerate(paths):
             _paint(
                 draw,
                 points,
@@ -383,10 +402,10 @@ class PenPathEngine(RuledEngine):
                 supersample,
                 rng,
                 tremor,
-                density,
+                1.0,
                 self.pressure,
+                contact=contacts[index] if capture else None,
             )
-        end = start_x + body_width + sum(gaps) * x_height
         if style.strike:
             self._strike_word(draw, word, start_x, end, baseline_y, x_height, ink, supersample, rng)
         return end

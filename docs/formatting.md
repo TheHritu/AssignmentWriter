@@ -1,6 +1,6 @@
 # Formatting handwritten notes
 
-[README](../README.md) · [Notebook guide](guide.md#write-on-your-own-notebook) · [Text](#text-and-lists) · [Size](#text-size) · [Maths](#maths) · [Tables](#tables) · [Diagrams](#diagrams) · [HTML](#html)
+[README](../README.md) · [Notebook guide](guide.md#write-on-your-own-notebook) · [Text](#text-and-lists) · [Size](#text-size) · [Pens](#inline-pens) · [Maths](#maths) · [Tables](#tables) · [Diagrams](#diagrams) · [HTML](#html)
 
 Start with a UTF-8 Markdown file, or pass the same text to Python. This example produces the [falling-ball PDF](../results/falling-ball.pdf).
 
@@ -41,6 +41,7 @@ In Python, put an `r` before a string containing backslashes. For the CLI, save 
 | `H~2~O`, `x^2^` | Subscript, superscript |
 | `CO<sub>2</sub>`, `x<sup>2</sup>`, `<u>result</u>` | Inline alternatives |
 | `[color=#9c2024]Important[/color]` | A different ink colour for one phrase |
+| `[pen=brush]Signature[/pen]` | [Switch pens](#inline-pens) for a word or phrase |
 | `[size=125%]Main idea[/size]` | [Larger text](#text-size) within a line |
 | `` `velocity` `` | Code in contrasting ink |
 | `- Measure the height`, `1. Record the time` | Bullet or numbered item |
@@ -68,6 +69,31 @@ Use `[size=...]` around a word or phrase on generated paper or a blank ruled pho
 To change the whole page, use `x_height` on generated paper or `x_height_ratio` on a notebook photo.
 
 [Word spacing](guide.md#word-spacing-and-fatigue) scales with the word after the space. At `150%`, a 20-pixel gap becomes 30 pixels.
+
+## Inline pens
+
+Use `[pen=...]` in Markdown on generated pages or blank ruled photos. Choose `ballpoint`, `gel`, `fountain`, `pencil`, `marker` or `brush`. Close the tag on the same input line. The phrase can wrap across printed lines and pages. After `[/pen]` the previous pen resumes.
+
+```text
+# [pen=brush][color=teal]Field notes[/color][/pen]
+[pen=pencil]~~42 cm~~[/pen] [pen=gel][color=red]**24 cm**[/color][/pen]
+The answer is [pen=marker stroke_width=2.2]==2 km away==[/pen].
+[size=120%][pen=fountain nib_angle_deg=30]__Conclusion__[/pen][/size]
+[pen pressure_gain=1.3 motion_speed=5]Signed by Asha[/pen]
+```
+
+Leave out the model to adjust the current pen. For example, `[pen ink_flow=0.7]light[/pen]` lowers the flow for one word. You can also nest a pen inside another pen. Markup never loads a profile from a file.
+
+| Inline setting | Accepted values |
+| --- | --- |
+| `stroke_width` | More than 0 and up to 48 pixels |
+| `ink_flow`, `pressure_gain` | 0 to 3 |
+| `nib_angle_deg` | −360 to 360 degrees clockwise |
+| `motion_speed` | 0.05 to 200 lowercase x-heights per second |
+
+Pen tags keep the surrounding colour. Use `[color=...]` to change it. Set `paper_surface` on the page. Use [`AdditionalPenConfig`](guide.md#advanced-pen-simulation) for pen quality, the pen seed and saved profiles. Use `fmt="plain"` to print the tags literally.
+
+[Pen gallery](../README.md#pen-examples) · [All six pages (PDF)](assets/advanced-pens.pdf) · [Run the Python examples](guide.md#formatted-pen-examples)
 
 ## Maths
 
